@@ -1,0 +1,112 @@
+export type TabType = 'overview' | 'control' | 'vision' | 'sensors' | 'logs' | 'settings';
+
+export interface BatteryInfo {
+  voltage: number;
+  percentage: number;
+  status: 'nominal' | 'warning' | 'critical';
+  simulated: boolean;
+}
+
+export interface RobotStatus {
+  connected: boolean;
+  mode: string;
+  hardware_active: boolean;
+  emergency_stop: boolean;
+  current_posture: 'stand' | 'sit' | 'walking' | 'stopped';
+  last_command: string;
+  last_command_timestamp: number;
+  command_timeout_s: number;
+  active_scenario: string;
+  camera_status: string;
+  model_status: string;
+  battery: BatteryInfo;
+  simulated: boolean;
+  label: string;
+  timestamp: number;
+}
+
+export interface SensorReading {
+  distance_cm: number | null;
+  valid: boolean;
+  unit: string;
+  simulated: boolean;
+}
+
+export interface UltrasonicTelemetry {
+  front: SensorReading;
+  left: SensorReading;
+  right: SensorReading;
+  rear: SensorReading;
+}
+
+export interface IMUTelemetry {
+  roll: number | null;
+  pitch: number | null;
+  heading: number | null;
+  is_stable: boolean;
+  unit: string;
+  simulated: boolean;
+}
+
+export interface TelemetryData {
+  ultrasonic: UltrasonicTelemetry;
+  imu: IMUTelemetry;
+  battery: BatteryInfo;
+  simulated: boolean;
+  label: string;
+  timestamp: number;
+}
+
+export interface DetectionItem {
+  class: string;
+  confidence: number;
+  bbox: [number, number, number, number];
+}
+
+export interface AIDecision {
+  command: string;
+  reason: string;
+  sub_action?: string | null;
+  timestamp: number;
+  telemetry?: Record<string, any>;
+}
+
+export interface NavigationData {
+  decision: AIDecision;
+  detections: DetectionItem[];
+  inference_latency_ms: number;
+  fps: number;
+  camera_online: boolean;
+  model_loaded: boolean;
+  simulated: boolean;
+  label: string;
+  timestamp: number;
+}
+
+export interface LogEntry {
+  id: number;
+  timestamp: number;
+  time_str: string;
+  category: 'command' | 'safety' | 'scenario' | 'timeout' | 'system';
+  level: 'INFO' | 'WARNING' | 'ERROR' | 'CRITICAL' | 'NOTICE';
+  message: string;
+  simulated: boolean;
+  metadata?: Record<string, any>;
+}
+
+export interface ScenarioInfo {
+  key: string;
+  name: string;
+  description: string;
+}
+
+export interface ConfigData {
+  mode: string;
+  hardware_active: boolean;
+  allowed_commands: string[];
+  command_timeout_s: number;
+  available_scenarios: ScenarioInfo[];
+  safety_rules: string[];
+  simulated: boolean;
+  label: string;
+}

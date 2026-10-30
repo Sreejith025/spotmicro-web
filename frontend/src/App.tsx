@@ -1,0 +1,214 @@
+import React, { useEffect, useState } from 'react';
+import { 
+  ConfigData, 
+  LogEntry, 
+  NavigationData, 
+  RobotStatus, 
+  TabType, 
+  TelemetryData 
+} from './types';
+import { 
+  fetchConfig, 
+  fetchLogs, 
+  fetchNavigation, 
+  fetchStatus, 
+  fetchTelemetry, 
+  resetEmergencyStop, 
+  triggerEmergencyStop 
+} from './services/api';
+import { socketService } from './services/socket';
+import { Sidebar } from './components/layout/Sidebar';
+import { TopBar } from './components/layout/TopBar';
+import { BottomNav } from './components/layout/BottomNav';
+import { OverviewPage } from './pages/OverviewPage';
+import { ManualControlPage } from './pages/ManualControlPage';
+import { AIVisionPage } from './pages/AIVisionPage';
+import { SensorsTelemetryPage } from './pages/SensorsTelemetryPage';
+import { NavigationLogsPage } from './pages/NavigationLogsPage';
+import { SettingsPage } from './pages/SettingsPage';
+
+export function App() {
+  const [activeTab, setActiveTab] = useState<TabType>('overview');
+  const [status, setStatus] = useState<RobotStatus | null>(null);
+  const [telemetry, setTelemetry] = useState<TelemetryData | null>(null);
+  const [navigation, setNavigation] = useState<NavigationData | null>(null);
+  const [config, setConfig] = useState<ConfigData | null>(null);
+  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [socketConnected, setSocketConnected] = useState<boolean>(false);
+  const [mobileOpen, setMobileOpen] = useState<boolean>(false);
+  const [initialLoading, setInitialLoading] = useState<boolean>(true);
+
+  // Initial data loading
+  const loadInitialData = async () => {
+    try {
+      const [st, tel, nav, cfg, lg] = await Promise.all([
+        fetchStatus().catch(() => null),
+        fetchTelemetry().catch(() => null),
+        fetchNavigation().catch(() => null),
+        fetchConfig().catch(() => null),
+        fetchLogs(50).catch(() => ({ logs: [], total: 0 })),
+      ]);
+
+      if (st) setStatus(st);
+      if (tel) setTelemetry(tel);
+      if (nav) setNavigation(nav);
+      if (cfg) setConfig(cfg);
+      if (lg) setLogs(lg.logs);
+    } finally {
+      setInitialLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadInitialData();
+
+    // Start Socket.IO real-time stream
+    socketService.connect();
+
+    const unsubConn = socketService.on('connection_change', (conn: boolean) => {
+      setSocketConnected(conn);
+    });
+
+    const unsubStatus = socketService.on('status_update', (st: RobotStatus) => {
+      setStatus(st);
+    });
+
+    const unsubTelemetry = socketService.on('telemetry_update', (tel: TelemetryData) => {
+      setTelemetry(tel);
+    });
+
+    const unsubNav = socketService.on('navigation_update', (nav: NavigationData) => {
+      setNavigation(nav);
+    });
+
+    const unsubEStop = socketService.on('emergency_stop_triggered', () => {
+      loadInitialData();
+    });
+
+    const unsubCmd = socketService.on('command_executed', () => {
+      fetchLogs(50).then((res) => setLogs(res.logs)).catch(() => {});
+    });
+
+    // Periodic polling fallback in case WebSocket drops
+    const pollInterval = setInterval(() => {
+      if (!socketService.connected) {
+        loadInitialData();
+      }
+    }, 3000);
+
+    return () => {
+      unsubConn();
+      unsubStatus();
+      unsubTelemetry();
+      unsubNav();
+      unsubEStop();
+      unsubCmd();
+      clearInterval(pollInterval);
+      socketService.disconnect();
+    };
+  }, []);
+
+  const handleEmergencyStop = async () => {
+    try {
+      await triggerEmergencyStop();
+      loadInitialData();
+    } catch (err: any) {
+      alert(`Emergency Stop failed: ${err.message}`);
+    }
+  };
+
+  const handleResetEmergencyStop = async () => {
+    try {
+      await resetEmergencyStop();
+      loadInitialData();
+    } catch (err: any) {
+      alert(`Reset Emergency Stop failed: ${err.message}`);
+    }
+  };
+
+  const refreshLogs = async () => {
+    try {
+      const res = await fetchLogs(50);
+      setLogs(res.logs);
+    } catch (err) {
+      console.error('Failed to refresh logs:', err);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-white text-slate-800 flex flex-col lg:flex-row bg-grid-pattern">
+      {/* Navigation Sidebar */}
+      <Sidebar
+        activeTab={activeTab}
+        onTabChange={setActiveTab}
+        mobileOpen={mobileOpen}
+        onCloseMobile={() => setMobileOpen(false)}
+      />
+
+      {/* Main Content Area */}
+      <div className="flex-1 flex flex-col min-w-0">
+        <TopBar
+          status={status}
+          socketConnected={socketConnected}
+          onEmergencyStop={handleEmergencyStop}
+          onResetEmergencyStop={handleResetEmergencyStop}
+          onToggleMobileMenu={() => setMobileOpen(!mobileOpen)}
+        />
+
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto pb-32 lg:pb-8">
+          {activeTab === 'overview' && (
+            <OverviewPage
+              status={status}
+              telemetry={telemetry}
+              navigation={navigation}
+              onNavigateTab={setActiveTab}
+            />
+          )}
+
+          {activeTab === 'control' && (
+            <ManualControlPage
+              status={status}
+              onRefreshStatus={loadInitialData}
+            />
+          )}
+
+          {activeTab === 'vision' && (
+            <AIVisionPage
+              navigation={navigation}
+            />
+          )}
+
+          {activeTab === 'sensors' && (
+            <SensorsTelemetryPage
+              telemetry={telemetry}
+            />
+          )}
+
+          {activeTab === 'logs' && (
+            <NavigationLogsPage
+              logs={logs}
+              onRefreshLogs={refreshLogs}
+            />
+          )}
+
+          {activeTab === 'settings' && (
+            <SettingsPage
+              status={status}
+              config={config}
+              onRefreshAll={loadInitialData}
+            />
+          )}
+        </main>
+
+        {/* Mobile Floating Bottom Navigation Bar */}
+        <BottomNav
+          activeTab={activeTab}
+          onTabChange={setActiveTab}
+          status={status}
+          onRefreshStatus={loadInitialData}
+        />
+      </div>
+    </div>
+  );
+}
+export default App;

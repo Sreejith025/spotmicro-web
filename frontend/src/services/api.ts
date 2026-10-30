@@ -1,0 +1,75 @@
+import { ConfigData, LogEntry, NavigationData, RobotStatus, TelemetryData } from '../types';
+
+const API_BASE = '/api';
+
+export async function fetchHealth(): Promise<{ status: string; mode: string }> {
+  const res = await fetch(`${API_BASE}/health`);
+  if (!res.ok) throw new Error('Health check failed');
+  return res.json();
+}
+
+export async function fetchStatus(): Promise<RobotStatus> {
+  const res = await fetch(`${API_BASE}/status`);
+  if (!res.ok) throw new Error('Failed to fetch status');
+  return res.json();
+}
+
+export async function fetchTelemetry(): Promise<TelemetryData> {
+  const res = await fetch(`${API_BASE}/telemetry`);
+  if (!res.ok) throw new Error('Failed to fetch telemetry');
+  return res.json();
+}
+
+export async function fetchNavigation(): Promise<NavigationData> {
+  const res = await fetch(`${API_BASE}/navigation`);
+  if (!res.ok) throw new Error('Failed to fetch navigation');
+  return res.json();
+}
+
+export async function fetchConfig(): Promise<ConfigData> {
+  const res = await fetch(`${API_BASE}/config`);
+  if (!res.ok) throw new Error('Failed to fetch config');
+  return res.json();
+}
+
+export async function fetchLogs(limit = 50): Promise<{ logs: LogEntry[]; total: number }> {
+  const res = await fetch(`${API_BASE}/logs?limit=${limit}`);
+  if (!res.ok) throw new Error('Failed to fetch logs');
+  return res.json();
+}
+
+export async function sendCommand(command: string, duration = 1.0, speed = 1.0): Promise<{ status: string; message: string }> {
+  const res = await fetch(`${API_BASE}/commands`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ command, duration, speed }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.reason || data.error || 'Command rejected');
+  return data;
+}
+
+export async function triggerEmergencyStop(): Promise<{ status: string; message: string }> {
+  const res = await fetch(`${API_BASE}/emergency-stop`, { method: 'POST' });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Emergency stop failed');
+  return data;
+}
+
+export async function resetEmergencyStop(): Promise<{ status: string; message: string }> {
+  const res = await fetch(`${API_BASE}/reset-emergency-stop`, { method: 'POST' });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Reset emergency stop failed');
+  return data;
+}
+
+export async function setSimulationScenario(scenario: string): Promise<{ status: string }> {
+  const res = await fetch(`${API_BASE}/simulation/scenario`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scenario }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to apply scenario');
+  return data;
+}
