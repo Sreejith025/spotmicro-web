@@ -1,5 +1,19 @@
 import { io, Socket } from 'socket.io-client';
 
+function getSocketUrl(): string | undefined {
+  const wsEnv = (import.meta.env.VITE_WS_URL || '').trim();
+  if (wsEnv) return wsEnv.replace(/\/+$/, '');
+
+  const apiEnv = (import.meta.env.VITE_API_URL || '').trim();
+  if (apiEnv) {
+    const stripped = apiEnv.replace(/\/+$/, '');
+    return stripped.endsWith('/api') ? stripped.slice(0, -4) : stripped;
+  }
+
+  // Undefined defaults to window origin (uses Vite dev proxy to backend)
+  return undefined;
+}
+
 class SocketService {
   private socket: Socket | null = null;
   private isConnected = false;
@@ -8,12 +22,20 @@ class SocketService {
   connect() {
     if (this.socket && this.socket.connected) return;
 
-    // Use current host/port or proxy
-    this.socket = io({
-      transports: ['websocket', 'polling'],
-      reconnectionAttempts: 10,
-      reconnectionDelay: 1000,
-    });
+    const socketUrl = getSocketUrl();
+
+    // Use explicit backend WebSocket host in production, or fallback to local proxy
+    this.socket = socketUrl
+      ? io(socketUrl, {
+          transports: ['websocket', 'polling'],
+          reconnectionAttempts: 10,
+          reconnectionDelay: 1000,
+        })
+      : io({
+          transports: ['websocket', 'polling'],
+          reconnectionAttempts: 10,
+          reconnectionDelay: 1000,
+        });
 
     this.socket.on('connect', () => {
       this.isConnected = true;

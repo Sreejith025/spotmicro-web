@@ -1,6 +1,8 @@
 import { ConfigData, LogEntry, NavigationData, RobotStatus, TelemetryData } from '../types';
 
-const API_BASE = '/api';
+// Support production backend URL or fallback to local development proxy
+const rawBase = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
+const API_BASE = rawBase ? (rawBase.endsWith('/api') ? rawBase : `${rawBase}/api`) : '/api';
 
 export async function fetchHealth(): Promise<{ status: string; mode: string }> {
   const res = await fetch(`${API_BASE}/health`);

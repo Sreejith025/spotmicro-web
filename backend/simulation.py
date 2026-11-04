@@ -25,10 +25,14 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-# Ensure project root is in sys.path
-PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
+# Ensure relevant directories are in sys.path for both monorepo and standalone repo contexts
+BACKEND_DIR = Path(__file__).resolve().parent
+REPO_ROOT = BACKEND_DIR.parent
+MONOREPO_ROOT = REPO_ROOT.parent
+
+for p in (str(MONOREPO_ROOT), str(REPO_ROOT), str(BACKEND_DIR)):
+    if p not in sys.path:
+        sys.path.insert(0, p)
 
 # Guard against 'app' being shadowed by local app.py scripts
 if 'app' in sys.modules:
@@ -36,18 +40,60 @@ if 'app' in sys.modules:
     if not hasattr(app_mod, '__path__'):
         del sys.modules['app']
 
-from app.navigation import (
-    BoundingBox,
-    Detection,
-    IMUReading,
-    NavCommand,
-    NavigationConfig,
-    NavigationDecision,
-    NavigationDecisionEngine,
-    NavigationInput,
-    UltrasonicReading,
-    UltrasonicSensors,
-)
+try:
+    from app.navigation import (
+        BoundingBox,
+        Detection,
+        IMUReading,
+        NavCommand,
+        NavigationConfig,
+        NavigationDecision,
+        NavigationDecisionEngine,
+        NavigationInput,
+        UltrasonicReading,
+        UltrasonicSensors,
+    )
+except ImportError:
+    try:
+        from web.backend.navigation import (
+            BoundingBox,
+            Detection,
+            IMUReading,
+            NavCommand,
+            NavigationConfig,
+            NavigationDecision,
+            NavigationDecisionEngine,
+            NavigationInput,
+            UltrasonicReading,
+            UltrasonicSensors,
+        )
+    except ImportError:
+        try:
+            from backend.navigation import (
+                BoundingBox,
+                Detection,
+                IMUReading,
+                NavCommand,
+                NavigationConfig,
+                NavigationDecision,
+                NavigationDecisionEngine,
+                NavigationInput,
+                UltrasonicReading,
+                UltrasonicSensors,
+            )
+        except ImportError:
+            from navigation import (
+                BoundingBox,
+                Detection,
+                IMUReading,
+                NavCommand,
+                NavigationConfig,
+                NavigationDecision,
+                NavigationDecisionEngine,
+                NavigationInput,
+                UltrasonicReading,
+                UltrasonicSensors,
+            )
 
 logger = logging.getLogger("SpotMicroSimulation")
 

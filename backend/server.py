@@ -23,10 +23,14 @@ import time
 from pathlib import Path
 from typing import Any, Dict
 
-# Ensure project root is in sys.path
-PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
+# Ensure relevant directories are in sys.path for both monorepo and standalone repo contexts
+BACKEND_DIR = Path(__file__).resolve().parent
+REPO_ROOT = BACKEND_DIR.parent
+MONOREPO_ROOT = REPO_ROOT.parent
+
+for p in (str(MONOREPO_ROOT), str(REPO_ROOT), str(BACKEND_DIR)):
+    if p not in sys.path:
+        sys.path.insert(0, p)
 
 from flask import Flask, jsonify, request
 from flask_cors import CORS
@@ -35,7 +39,10 @@ from flask_socketio import SocketIO, emit
 try:
     from web.backend.simulation import SpotMicroSimulator
 except ImportError:
-    from simulation import SpotMicroSimulator
+    try:
+        from backend.simulation import SpotMicroSimulator
+    except ImportError:
+        from simulation import SpotMicroSimulator
 
 # Configure structured logging
 logging.basicConfig(
@@ -47,29 +54,47 @@ logger = logging.getLogger("SpotMicroBackend")
 
 # Initialize Flask app
 app = Flask(__name__)
-app.config["SECRET_KEY"] = "spotmicro-dev-sim-key-9281"
+app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "spotmicro-dev-sim-key-9281")
 
-# Restricted CORS for local development
-CORS(
-    app,
-    resources={r"/api/*": {"origins": [
+
+def get_cors_origins() -> list[str] | str:
+    """
+    Resolves CORS origins from CORS_ALLOWED_ORIGINS environment variable.
+    Supports comma-separated origins, wildcard '*', or falls back to local dev origins.
+    """
+    env_origins = os.environ.get("CORS_ALLOWED_ORIGINS", "").strip()
+    default_dev_origins = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",
         "http://localhost:3000",
         "http://127.0.0.1:3000",
-    ]}},
-    supports_credentials=True,
+    ]
+    if not env_origins:
+        if os.environ.get("RENDER"):
+            # If on Render and not specified, allow all origins
+            return "*"
+        return default_dev_origins
+
+    if env_origins == "*":
+        return "*"
+
+    parsed = [orig.strip() for orig in env_origins.split(",") if orig.strip()]
+    return list(dict.fromkeys(default_dev_origins + parsed))
+
+
+cors_origins = get_cors_origins()
+
+# Configure CORS
+CORS(
+    app,
+    resources={r"/api/*": {"origins": cors_origins}},
+    supports_credentials=(cors_origins != "*"),
 )
 
 # Initialize Flask-SocketIO with threading mode
 socketio = SocketIO(
     app,
-    cors_allowed_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-    ],
+    cors_allowed_origins=cors_origins,
     async_mode="threading",
 )
 
@@ -311,8 +336,19 @@ def handle_ping(data):
 # Server Launcher
 # ---------------------------------------------------------------------------
 
-def run_server(host: str = "127.0.0.1", port: int = 5000, debug: bool = False):
+def run_server(
+    host: str | None = None,
+    port: int | None = None,
+    debug: bool | None = None,
+):
     """Starts the Flask-SocketIO server."""
+    if host is None:
+        host = os.environ.get("HOST", "0.0.0.0" if (os.environ.get("RENDER") or os.environ.get("PORT")) else "127.0.0.1")
+    if port is None:
+        port = int(os.environ.get("PORT", 5000))
+    if debug is None:
+        debug = os.environ.get("DEBUG", "False").lower() in ("1", "true", "yes")
+
     logger.info(f"Starting SpotMicro Control Server on http://{host}:{port} (Simulation Mode)")
     socketio.run(app, host=host, port=port, debug=debug, allow_unsafe_werkzeug=True)
 
