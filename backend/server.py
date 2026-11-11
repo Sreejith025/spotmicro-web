@@ -116,10 +116,12 @@ def _background_telemetry_worker():
                 status = simulator.get_status()
                 telemetry = simulator.get_telemetry()
                 navigation = simulator.get_navigation()
+                auto_mode = simulator.get_auto_mode()
 
                 socketio.emit("telemetry_update", telemetry)
                 socketio.emit("status_update", status)
                 socketio.emit("navigation_update", navigation)
+                socketio.emit("auto_mode_update", auto_mode)
         except Exception as e:
             logger.debug(f"Telemetry broadcast tick: {e}")
 
@@ -213,15 +215,18 @@ def post_emergency_stop():
     """Immediately triggers Emergency Stop, halting simulated motion."""
     msg = simulator.trigger_emergency_stop()
     updated_status = simulator.get_status()
+    auto_status = simulator.get_auto_mode()
 
     socketio.emit("emergency_stop_triggered", {"message": msg, "timestamp": time.time()})
     socketio.emit("status_update", updated_status)
+    socketio.emit("auto_mode_update", auto_status)
 
     return jsonify({
         "status": "ok",
         "emergency_stop": True,
         "message": msg,
         "mode": "simulation",
+        "auto_mode": auto_status,
     })
 
 
@@ -230,14 +235,17 @@ def post_reset_emergency_stop():
     """Clears the Emergency Stop lock."""
     msg = simulator.reset_emergency_stop()
     updated_status = simulator.get_status()
+    auto_status = simulator.get_auto_mode()
 
     socketio.emit("status_update", updated_status)
+    socketio.emit("auto_mode_update", auto_status)
 
     return jsonify({
         "status": "ok",
         "emergency_stop": False,
         "message": msg,
         "mode": "simulation",
+        "auto_mode": auto_status,
     })
 
 
@@ -262,6 +270,93 @@ def post_simulation_scenario():
         }), 400
 
     # Broadcast updates immediately
+    auto_status = simulator.get_auto_mode()
+    socketio.emit("telemetry_update", simulator.get_telemetry())
+    socketio.emit("navigation_update", simulator.get_navigation())
+    socketio.emit("status_update", simulator.get_status())
+    socketio.emit("auto_mode_update", auto_status)
+
+    return jsonify({
+        "status": "ok",
+        "active_scenario": scen,
+        "scenario_info": simulator.SCENARIOS.get(scen),
+        "auto_mode": auto_status,
+    })
+
+
+# ---------------------------------------------------------------------------
+# Auto Mode REST API Endpoints
+# ---------------------------------------------------------------------------
+
+@app.route("/api/auto-mode", methods=["GET"])
+def get_auto_mode():
+    """Returns current Auto Mode state machine and safety telemetry."""
+    return jsonify(simulator.get_auto_mode())
+
+
+@app.route("/api/auto-mode/enable", methods=["POST"])
+def post_auto_mode_enable():
+    """Enables autonomous mode if Emergency Stop is disengaged and system is safe."""
+    success, msg, auto_status = simulator.enable_auto_mode()
+    if not success:
+        return jsonify({
+            "status": "rejected",
+            "reason": msg,
+            "mode": "simulation",
+            **auto_status,
+        }), 400
+
+    socketio.emit("auto_mode_update", auto_status)
+    socketio.emit("status_update", simulator.get_status())
+    socketio.emit("navigation_update", simulator.get_navigation())
+
+    return jsonify({
+        "status": "ok",
+        "message": msg,
+        "mode": "simulation",
+        **auto_status,
+    })
+
+
+@app.route("/api/auto-mode/disable", methods=["POST"])
+def post_auto_mode_disable():
+    """Disables autonomous mode and commands immediate STOP."""
+    success, msg, auto_status = simulator.disable_auto_mode()
+
+    socketio.emit("auto_mode_update", auto_status)
+    socketio.emit("status_update", simulator.get_status())
+
+    return jsonify({
+        "status": "ok",
+        "message": msg,
+        "mode": "simulation",
+        **auto_status,
+    })
+
+
+@app.route("/api/auto-mode/scenario", methods=["POST"])
+def post_auto_mode_scenario():
+    """
+    Selects active simulation scenario specifically for Auto Mode verification.
+    Request body: {"scenario": "obstacle_front"}
+    Supported: nominal, obstacle_front, obstacle_left, obstacle_right, person_center, stairs_ahead, sensor_failure
+    """
+    data = request.get_json(silent=True)
+    if not data or not isinstance(data, dict):
+        return jsonify({"error": "Invalid JSON body"}), 400
+
+    scen = data.get("scenario")
+    if not scen or not isinstance(scen, str):
+        return jsonify({"error": "Missing 'scenario' key in request"}), 400
+
+    success = simulator.apply_scenario(scen)
+    if not success:
+        return jsonify({
+            "error": f"Unknown scenario '{scen}'. Available: {list(simulator.SCENARIOS.keys())}"
+        }), 400
+
+    auto_status = simulator.get_auto_mode()
+    socketio.emit("auto_mode_update", auto_status)
     socketio.emit("telemetry_update", simulator.get_telemetry())
     socketio.emit("navigation_update", simulator.get_navigation())
     socketio.emit("status_update", simulator.get_status())
@@ -270,6 +365,7 @@ def post_simulation_scenario():
         "status": "ok",
         "active_scenario": scen,
         "scenario_info": simulator.SCENARIOS.get(scen),
+        **auto_status,
     })
 
 
@@ -318,6 +414,7 @@ def handle_connect():
     emit("status_update", simulator.get_status())
     emit("telemetry_update", simulator.get_telemetry())
     emit("navigation_update", simulator.get_navigation())
+    emit("auto_mode_update", simulator.get_auto_mode())
 
 
 @socketio.on("disconnect")

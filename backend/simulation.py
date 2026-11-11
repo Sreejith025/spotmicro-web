@@ -155,6 +155,15 @@ class SimulationState:
     })
     current_detections: List[Dict[str, Any]] = field(default_factory=list)
 
+    # Auto Mode State Machine
+    auto_mode_enabled: bool = False
+    auto_mode_state: str = "DISABLED"       # DISABLED, READY, ACTIVE, STOPPED, BLOCKED
+    auto_ai_detection: bool = False
+    auto_navigation: bool = False
+    auto_movement_authority: bool = False
+    auto_safety_state: str = "SAFE"         # SAFE, STOPPED, BLOCKED
+    auto_current_command: str = "STOP"
+
 
 class SpotMicroSimulator:
     """
@@ -167,7 +176,7 @@ class SpotMicroSimulator:
     SCENARIOS = {
         "nominal": {
             "name": "Nominal / Clear Path",
-            "description": "Hallway clear, sensors fresh, normal battery",
+            "description": "Hallway clear, sensors fresh, normal battery -> FORWARD",
             "front_dist": 130.0,
             "left_dist": 75.0,
             "right_dist": 80.0,
@@ -176,6 +185,83 @@ class SpotMicroSimulator:
             "pitch": -0.8,
             "detections": [],
         },
+        "obstacle_front": {
+            "name": "Obstacle Directly Ahead",
+            "description": "Obstacle at 25cm (<30cm critical threshold) -> Safety STOP",
+            "front_dist": 25.0,
+            "left_dist": 50.0,
+            "right_dist": 50.0,
+            "rear_dist": 90.0,
+            "roll": 0.0,
+            "pitch": 0.0,
+            "detections": [
+                {"class": "obstacle", "confidence": 0.88, "bbox": [0.35, 0.35, 0.65, 0.75]}
+            ],
+        },
+        "obstacle_left": {
+            "name": "Obstacle on Left",
+            "description": "Front in caution zone (50cm), left flank blocked (20cm) -> AVOID_OBSTACLE (Right)",
+            "front_dist": 50.0,
+            "left_dist": 20.0,
+            "right_dist": 85.0,
+            "rear_dist": 90.0,
+            "roll": 0.0,
+            "pitch": 0.0,
+            "detections": [
+                {"class": "obstacle", "confidence": 0.85, "bbox": [0.10, 0.35, 0.40, 0.75]}
+            ],
+        },
+        "obstacle_right": {
+            "name": "Obstacle on Right",
+            "description": "Front in caution zone (50cm), right flank blocked (20cm) -> AVOID_OBSTACLE (Left)",
+            "front_dist": 50.0,
+            "left_dist": 85.0,
+            "right_dist": 20.0,
+            "rear_dist": 90.0,
+            "roll": 0.0,
+            "pitch": 0.0,
+            "detections": [
+                {"class": "obstacle", "confidence": 0.85, "bbox": [0.60, 0.35, 0.90, 0.75]}
+            ],
+        },
+        "person_center": {
+            "name": "Person in Center Corridor",
+            "description": "Pedestrian in intended center corridor -> Immediate Safety STOP",
+            "front_dist": 120.0,
+            "left_dist": 70.0,
+            "right_dist": 75.0,
+            "rear_dist": 110.0,
+            "roll": 0.0,
+            "pitch": 0.0,
+            "detections": [
+                {"class": "person", "confidence": 0.91, "bbox": [0.38, 0.22, 0.62, 0.88]}
+            ],
+        },
+        "stairs_ahead": {
+            "name": "Stairs Detected Ahead",
+            "description": "Stairs in front path -> Stair climbing disabled safety STOP",
+            "front_dist": 110.0,
+            "left_dist": 70.0,
+            "right_dist": 75.0,
+            "rear_dist": 110.0,
+            "roll": 0.0,
+            "pitch": 0.0,
+            "detections": [
+                {"class": "stairs", "confidence": 0.89, "bbox": [0.32, 0.40, 0.68, 0.85]}
+            ],
+        },
+        "sensor_failure": {
+            "name": "Sensor Failure (Rule 9)",
+            "description": "Front ultrasonic missing/disconnected -> WAIT (cannot verify clear path)",
+            "front_dist": None,
+            "left_dist": 70.0,
+            "right_dist": 70.0,
+            "rear_dist": 90.0,
+            "roll": 0.0,
+            "pitch": 0.0,
+            "detections": [],
+        },
+        # Backwards-compatibility scenario aliases
         "person_ahead": {
             "name": "Person in Path",
             "description": "Pedestrian in center corridor -> Safety STOP",
@@ -244,6 +330,10 @@ class SpotMicroSimulator:
         self._lock = threading.RLock()
         self.logs: deque = deque(maxlen=200)
 
+        # Track last logged auto mode decision to avoid spamming circular buffer
+        self._last_logged_auto_decision: Tuple[Optional[str], Optional[str]] = (None, None)
+        self._last_logged_auto_time: float = 0.0
+
         # Initialize the authentic NavigationDecisionEngine
         nav_config = NavigationConfig(
             front_stop_distance_cm=30.0,
@@ -252,6 +342,7 @@ class SpotMicroSimulator:
             consecutive_frames_required=1,
             stop_hold_frames=0,
             require_front_ultrasonic=True,
+            deadman_timeout_s=5.0,
         )
         self.nav_engine = NavigationDecisionEngine(nav_config)
 
@@ -327,6 +418,7 @@ class SpotMicroSimulator:
 
         # Run decision engine on the scenario
         self._evaluate_navigation_decision()
+        self._step_auto_mode()
         self.add_log("scenario", "INFO", f"Applied simulation scenario: {scen['name']} ({scen['description']})")
         return True
 
@@ -397,7 +489,14 @@ class SpotMicroSimulator:
                 self.add_log("command", "WARNING", f"Blocked command '{cmd_clean}': {err}")
                 return False, err
 
-            # 3. Check simulated tilt safety
+            # 3. Check Auto Mode authority (conflict prevention)
+            if self.state.auto_mode_enabled and self.state.auto_mode_state == "ACTIVE":
+                if cmd_clean != "stop":
+                    err = "Auto Mode is ACTIVE with movement authority. Disable Auto Mode before sending manual commands."
+                    self.add_log("command", "WARNING", f"Blocked manual command '{cmd_clean}': {err}")
+                    return False, err
+
+            # 4. Check simulated tilt safety
             roll = abs(self.state.imu_orientation.get("roll", 0.0))
             pitch = abs(self.state.imu_orientation.get("pitch", 0.0))
             if (roll > 20.0 or pitch > 20.0) and cmd_clean in ("forward", "backward", "left", "right"):
@@ -405,7 +504,7 @@ class SpotMicroSimulator:
                 self.add_log("safety", "ERROR", f"Blocked command '{cmd_clean}': {err}")
                 return False, err
 
-            # 4. Handle posture changes
+            # 5. Handle posture changes
             now = time.time()
             if cmd_clean == "stand":
                 self.state.current_posture = "stand"
@@ -428,7 +527,7 @@ class SpotMicroSimulator:
                 self.add_log("command", "INFO", "Command: STOP applied.")
                 return True, "SpotMicro stopped (Simulated)"
 
-            # 5. Locomotion commands (forward, backward, left, right)
+            # 6. Locomotion commands (forward, backward, left, right)
             if self.state.current_posture == "sit":
                 # Automatically stand if sitting before walking
                 self.state.current_posture = "stand"
@@ -448,28 +547,243 @@ class SpotMicroSimulator:
             self.state.last_command = "stop"
             self.state.current_posture = "stand"
             self.state.last_command_timestamp = time.time()
+
+            # Immediate Auto Mode lock
+            self.state.auto_mode_enabled = False
+            self.state.auto_mode_state = "BLOCKED"
+            self.state.auto_movement_authority = False
+            self.state.auto_safety_state = "BLOCKED"
+            self.state.auto_current_command = "STOP"
+
             msg = "EMERGENCY STOP ENGAGED! All simulated locomotion arrested."
             self.add_log("safety", "CRITICAL", msg)
             return msg
 
     def reset_emergency_stop(self) -> str:
-        """Clears emergency stop lock."""
+        """Clears emergency stop lock. Does NOT automatically resume Auto Mode."""
         with self._lock:
             self.state.emergency_stop = False
             self.state.last_command = "stop"
+
+            # Auto mode returns to DISABLED / READY; user must explicitly re-enable
+            self.state.auto_mode_enabled = False
+            self.state.auto_mode_state = "DISABLED"
+            self.state.auto_movement_authority = False
+            self.state.auto_safety_state = "SAFE"
+            self.state.auto_current_command = "STOP"
+
             msg = "Emergency Stop cleared. System returned to standby."
             self.add_log("safety", "INFO", msg)
             return msg
 
+    def _record_auto_decision_log(self, command: str, reason: str):
+        """Records autonomous navigation decisions in the circular log buffer without spamming."""
+        now = time.time()
+        # Avoid duplicate log entries within 5 seconds unless command or scenario changed
+        if (command, self.state.active_scenario) == self._last_logged_auto_decision:
+            if now - self._last_logged_auto_time < 5.0:
+                return
+
+        self._last_logged_auto_decision = (command, self.state.active_scenario)
+        self._last_logged_auto_time = now
+
+        level = "INFO"
+        if command in ("STOP", "WAIT"):
+            level = "WARNING"
+
+        msg = f"AUTO: {command} | Reason: {reason}"
+        self.add_log(
+            category="auto",
+            level=level,
+            message=msg,
+            metadata={
+                "source": "AUTO",
+                "command": command,
+                "reason": reason,
+                "scenario": self.state.active_scenario,
+                "simulated": True,
+            },
+        )
+
+    def _step_auto_mode(self):
+        """
+        Executes an autonomous navigation step through the authentic decision engine.
+        Pipeline: YOLO/Perception -> NavigationDecisionEngine -> Safety Validation -> Movement Command -> Simulator
+        """
+        with self._lock:
+            # 1. Absolute Priority: Emergency Stop Interlock
+            if self.state.emergency_stop:
+                self.state.auto_mode_state = "BLOCKED"
+                self.state.auto_movement_authority = False
+                self.state.auto_safety_state = "BLOCKED"
+                self.state.auto_current_command = "STOP"
+                self.state.last_command = "stop"
+                self.state.current_posture = "stand"
+                return
+
+            # If Auto Mode is not enabled, do not generate automatic motion
+            if not self.state.auto_mode_enabled:
+                if self.state.auto_mode_state not in ("DISABLED", "READY"):
+                    self.state.auto_mode_state = "DISABLED"
+                self.state.auto_movement_authority = False
+                return
+
+            # 2. IMU Stability & Tilt Safety Check
+            roll = abs(self.state.imu_orientation.get("roll", 0.0))
+            pitch = abs(self.state.imu_orientation.get("pitch", 0.0))
+            if roll > 20.0 or pitch > 20.0:
+                self.state.auto_mode_state = "STOPPED"
+                self.state.auto_movement_authority = False
+                self.state.auto_safety_state = "STOPPED"
+                self.state.auto_current_command = "STOP"
+                self.state.last_command = "stop"
+                self.state.current_posture = "stand"
+                self._record_auto_decision_log("STOP", f"Unsafe tilt: roll={roll:.1f}°, pitch={pitch:.1f}° (Safety STOP)")
+                return
+
+            # 3. Read Authentic Navigation Decision
+            decision = self.state.last_ai_decision
+            cmd = decision.get("command", "STOP")
+            reason = decision.get("reason", "No decision reason")
+            sub_action = decision.get("sub_action")
+            now = time.time()
+
+            if cmd == "FORWARD":
+                self.state.auto_mode_state = "ACTIVE"
+                self.state.auto_movement_authority = True
+                self.state.auto_safety_state = "SAFE"
+                self.state.auto_current_command = "FORWARD"
+                self.state.current_posture = "walking"
+                self.state.last_command = "forward"
+                self.state.last_command_timestamp = now
+                self._record_auto_decision_log("FORWARD", reason)
+            elif cmd == "AVOID_OBSTACLE":
+                turn_dir = "left" if sub_action == "TURN_LEFT" else "right"
+                self.state.auto_mode_state = "ACTIVE"
+                self.state.auto_movement_authority = True
+                self.state.auto_safety_state = "SAFE"
+                self.state.auto_current_command = f"TURN_{turn_dir.upper()}"
+                self.state.current_posture = "walking"
+                self.state.last_command = turn_dir
+                self.state.last_command_timestamp = now
+                self._record_auto_decision_log(f"TURN_{turn_dir.upper()}", reason)
+            elif cmd in ("TURN_LEFT", "TURN_RIGHT"):
+                turn_dir = "left" if cmd == "TURN_LEFT" else "right"
+                self.state.auto_mode_state = "ACTIVE"
+                self.state.auto_movement_authority = True
+                self.state.auto_safety_state = "SAFE"
+                self.state.auto_current_command = cmd
+                self.state.current_posture = "walking"
+                self.state.last_command = turn_dir
+                self.state.last_command_timestamp = now
+                self._record_auto_decision_log(cmd, reason)
+            elif cmd == "STOP":
+                self.state.auto_mode_state = "STOPPED"
+                self.state.auto_movement_authority = False
+                self.state.auto_safety_state = "STOPPED"
+                self.state.auto_current_command = "STOP"
+                self.state.last_command = "stop"
+                self.state.current_posture = "stand"
+                self.state.last_command_timestamp = now
+                self._record_auto_decision_log("STOP", reason)
+            elif cmd == "WAIT":
+                self.state.auto_mode_state = "STOPPED"
+                self.state.auto_movement_authority = False
+                self.state.auto_safety_state = "STOPPED"
+                self.state.auto_current_command = "WAIT"
+                self.state.last_command = "stop"
+                self.state.current_posture = "stand"
+                self.state.last_command_timestamp = now
+                self._record_auto_decision_log("WAIT", reason)
+            else:
+                self.state.auto_mode_state = "STOPPED"
+                self.state.auto_movement_authority = False
+                self.state.auto_safety_state = "STOPPED"
+                self.state.auto_current_command = "STOP"
+                self.state.last_command = "stop"
+                self.state.current_posture = "stand"
+                self._record_auto_decision_log("STOP", reason)
+
+    def get_auto_mode(self) -> Dict[str, Any]:
+        """Returns current Auto Mode status, state machine, and safety telemetry."""
+        with self._lock:
+            return {
+                "enabled": self.state.auto_mode_enabled,
+                "state": self.state.auto_mode_state,
+                "ai_detection": self.state.auto_ai_detection,
+                "auto_navigation": self.state.auto_navigation,
+                "movement_authority": self.state.auto_movement_authority,
+                "safety_state": self.state.auto_safety_state,
+                "current_command": self.state.auto_current_command,
+                "scenario": self.state.active_scenario,
+                "mode": self.state.mode,
+                "hardware_active": self.state.hardware_active,
+                "simulated": True,
+                "timestamp": time.time(),
+            }
+
+    def enable_auto_mode(self) -> Tuple[bool, str, Dict[str, Any]]:
+        """
+        Enables autonomous mode only if Emergency Stop is disengaged and system is safe.
+        """
+        with self._lock:
+            if self.state.emergency_stop:
+                self.state.auto_mode_state = "BLOCKED"
+                self.state.auto_movement_authority = False
+                err = "Cannot enable Auto Mode: Emergency Stop is engaged."
+                self.add_log("auto", "WARNING", err)
+                return False, err, self.get_auto_mode()
+
+            roll = abs(self.state.imu_orientation.get("roll", 0.0))
+            pitch = abs(self.state.imu_orientation.get("pitch", 0.0))
+            if roll > 20.0 or pitch > 20.0:
+                self.state.auto_mode_state = "STOPPED"
+                self.state.auto_movement_authority = False
+                err = f"Cannot enable Auto Mode: Unsafe tilt detected (roll={roll:.1f}°, pitch={pitch:.1f}°)."
+                self.add_log("auto", "WARNING", err)
+                return False, err, self.get_auto_mode()
+
+            self.state.auto_mode_enabled = True
+            self.state.auto_ai_detection = True
+            self.state.auto_navigation = True
+            self.state.auto_mode_state = "ACTIVE"
+            self.state.auto_safety_state = "SAFE"
+
+            # Execute initial autonomous step immediately
+            self._evaluate_navigation_decision()
+            self._step_auto_mode()
+
+            self.add_log("auto", "INFO", "Auto Mode ENABLED. Perception and autonomous navigation active.")
+            return True, "Auto Mode enabled successfully", self.get_auto_mode()
+
+    def disable_auto_mode(self) -> Tuple[bool, str, Dict[str, Any]]:
+        """
+        Disables autonomous mode and commands immediate STOP.
+        """
+        with self._lock:
+            self.state.auto_mode_enabled = False
+            self.state.auto_mode_state = "DISABLED"
+            self.state.auto_ai_detection = False
+            self.state.auto_navigation = False
+            self.state.auto_movement_authority = False
+            self.state.auto_safety_state = "SAFE" if not self.state.emergency_stop else "STOPPED"
+            self.state.auto_current_command = "STOP"
+            self.state.last_command = "stop"
+            self.state.current_posture = "stand"
+            self.state.last_command_timestamp = time.time()
+
+            self.add_log("auto", "INFO", "Auto Mode DISABLED. Locomotion halted to STOP.")
+            return True, "Auto Mode disabled successfully", self.get_auto_mode()
+
     def _simulation_loop(self):
-        """Continuous background tick updating battery, timeouts, and decision loop."""
+        """Continuous background tick updating battery, timeouts, decision, and auto mode."""
         while self._running:
             time.sleep(0.5)
             now = time.time()
 
             with self._lock:
-                # 1. Command Dead-Man Timeout
-                if self.state.last_command in ("forward", "backward", "left", "right"):
+                # 1. Command Dead-Man Timeout for manual movement
+                if not self.state.auto_mode_enabled and self.state.last_command in ("forward", "backward", "left", "right"):
                     dt = now - self.state.last_command_timestamp
                     if dt > self.state.command_timeout_s:
                         self.state.last_command = "stop"
@@ -486,8 +800,9 @@ class SpotMicroSimulator:
                 v_clamped = min(8.4, max(6.4, self.state.battery_voltage))
                 self.state.battery_percentage = int(((v_clamped - 6.4) / 2.0) * 100)
 
-            # Re-evaluate navigation decision occasionally
+            # Re-evaluate navigation decision and step auto mode
             self._evaluate_navigation_decision()
+            self._step_auto_mode()
 
     def get_status(self) -> Dict[str, Any]:
         """Returns comprehensive status dictionary for API."""
@@ -510,6 +825,7 @@ class SpotMicroSimulator:
                     "status": self.state.battery_status,
                     "simulated": True,
                 },
+                "auto_mode": self.get_auto_mode(),
                 "simulated": True,
                 "label": "SIMULATED / DEMO",
                 "timestamp": time.time(),
@@ -559,6 +875,7 @@ class SpotMicroSimulator:
                     "status": self.state.battery_status,
                     "simulated": True,
                 },
+                "auto_mode": self.get_auto_mode(),
                 "simulated": True,
                 "label": "SIMULATED / DEMO",
                 "timestamp": time.time(),

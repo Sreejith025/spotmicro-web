@@ -1,4 +1,4 @@
-import { ConfigData, LogEntry, NavigationData, RobotStatus, TelemetryData } from '../types';
+import { AutoModeStatus, ConfigData, LogEntry, NavigationData, RobotStatus, TelemetryData } from '../types';
 
 // Support production backend URL or fallback to local development proxy
 const rawBase = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
@@ -73,5 +73,42 @@ export async function setSimulationScenario(scenario: string): Promise<{ status:
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Failed to apply scenario');
+  return data;
+}
+
+export async function fetchAutoMode(): Promise<AutoModeStatus> {
+  const res = await fetch(`${API_BASE}/auto-mode`);
+  if (!res.ok) throw new Error('Failed to fetch auto mode status');
+  return res.json();
+}
+
+export async function enableAutoMode(): Promise<AutoModeStatus & { message: string }> {
+  const res = await fetch(`${API_BASE}/auto-mode/enable`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.reason || data.error || 'Failed to enable auto mode');
+  return data;
+}
+
+export async function disableAutoMode(): Promise<AutoModeStatus & { message: string }> {
+  const res = await fetch(`${API_BASE}/auto-mode/disable`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.reason || data.error || 'Failed to disable auto mode');
+  return data;
+}
+
+export async function setAutoModeScenario(scenario: string): Promise<{ status: string; active_scenario: string }> {
+  const res = await fetch(`${API_BASE}/auto-mode/scenario`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scenario }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to set auto mode scenario');
   return data;
 }

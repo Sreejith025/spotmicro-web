@@ -66,6 +66,10 @@ class SocketService {
     this.socket.on('command_executed', (data) => {
       this.emitLocal('command_executed', data);
     });
+
+    this.socket.on('auto_mode_update', (data) => {
+      this.emitLocal('auto_mode_update', data);
+    });
   }
 
   disconnect() {

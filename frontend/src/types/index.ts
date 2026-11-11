@@ -7,6 +7,23 @@ export interface BatteryInfo {
   simulated: boolean;
 }
 
+export type AutoModeState = 'DISABLED' | 'READY' | 'ACTIVE' | 'STOPPED' | 'BLOCKED';
+
+export interface AutoModeStatus {
+  enabled: boolean;
+  state: AutoModeState;
+  ai_detection: boolean;
+  auto_navigation: boolean;
+  movement_authority: boolean;
+  safety_state: 'SAFE' | 'STOPPED' | 'BLOCKED';
+  current_command: string;
+  scenario: string;
+  mode: string;
+  hardware_active: boolean;
+  simulated: boolean;
+  timestamp?: number;
+}
+
 export interface RobotStatus {
   connected: boolean;
   mode: string;
@@ -20,6 +37,7 @@ export interface RobotStatus {
   camera_status: string;
   model_status: string;
   battery: BatteryInfo;
+  auto_mode?: AutoModeStatus;
   simulated: boolean;
   label: string;
   timestamp: number;
@@ -87,7 +105,7 @@ export interface LogEntry {
   id: number;
   timestamp: number;
   time_str: string;
-  category: 'command' | 'safety' | 'scenario' | 'timeout' | 'system';
+  category: 'command' | 'safety' | 'scenario' | 'timeout' | 'system' | 'auto';
   level: 'INFO' | 'WARNING' | 'ERROR' | 'CRITICAL' | 'NOTICE';
   message: string;
   simulated: boolean;

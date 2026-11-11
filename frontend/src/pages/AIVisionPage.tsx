@@ -12,16 +12,17 @@ import {
   ShieldAlert, 
   Zap 
 } from 'lucide-react';
-import { NavigationData } from '../types';
+import { AutoModeStatus, NavigationData } from '../types';
 import { Card } from '../components/common/Card';
 import { Badge } from '../components/common/Badge';
 import { SimulatedBanner } from '../components/common/SimulatedBanner';
 
 interface AIVisionPageProps {
   navigation: NavigationData | null;
+  autoMode?: AutoModeStatus | null;
 }
 
-export const AIVisionPage: React.FC<AIVisionPageProps> = ({ navigation }) => {
+export const AIVisionPage: React.FC<AIVisionPageProps> = ({ navigation, autoMode }) => {
   const [streamOnline, setStreamOnline] = useState(true);
   const decision = navigation?.decision?.command ?? 'STOP';
   const reason = navigation?.decision?.reason ?? 'No decision emitted';
@@ -42,6 +43,30 @@ export const AIVisionPage: React.FC<AIVisionPageProps> = ({ navigation }) => {
   return (
     <div className="space-y-6">
       <SimulatedBanner />
+
+      {/* Perception Mode & Cloud Deployment Notice */}
+      <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 font-mono text-xs shadow-2xs">
+        <div className="flex items-center gap-2.5">
+          <Eye className="w-4 h-4 text-fiery-teal flex-shrink-0" />
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-bold text-slate-800 uppercase tracking-wide">PERCEPTION MODE:</span>
+              <Badge variant="teal" className="text-[10px]">SIMULATION</Badge>
+              <span className="text-slate-400">|</span>
+              <span className="text-slate-600">AI Detection:</span>
+              <Badge variant={autoMode?.ai_detection ? 'green' : 'slate'} pulse={Boolean(autoMode?.ai_detection)} className="text-[10px]">
+                {autoMode?.ai_detection ? 'ACTIVE' : 'STANDBY'}
+              </Badge>
+            </div>
+            <p className="text-[11px] text-slate-500 mt-1">
+              Cloud deployment (Vercel / Render) operates with deterministic simulated vision. Physical Raspberry Pi camera streaming connects in Stage 4.
+            </p>
+          </div>
+        </div>
+        <div className="text-[10px] text-slate-400 bg-white border border-slate-200 px-2.5 py-1 rounded-md uppercase self-stretch sm:self-auto text-center shrink-0">
+          Hardware Camera: <strong className="text-fiery-rust">DECOUPLED</strong>
+        </div>
+      </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Left 2 Cols: Synthetic Camera Feed & HUD Overlay */}

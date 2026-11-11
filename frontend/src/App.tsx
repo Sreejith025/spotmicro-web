@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { 
+  AutoModeStatus,
   ConfigData, 
   LogEntry, 
   NavigationData, 
@@ -8,6 +9,7 @@ import {
   TelemetryData 
 } from './types';
 import { 
+  fetchAutoMode,
   fetchConfig, 
   fetchLogs, 
   fetchNavigation, 
@@ -33,6 +35,7 @@ export function App() {
   const [telemetry, setTelemetry] = useState<TelemetryData | null>(null);
   const [navigation, setNavigation] = useState<NavigationData | null>(null);
   const [config, setConfig] = useState<ConfigData | null>(null);
+  const [autoMode, setAutoMode] = useState<AutoModeStatus | null>(null);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [socketConnected, setSocketConnected] = useState<boolean>(false);
   const [mobileOpen, setMobileOpen] = useState<boolean>(false);
@@ -41,12 +44,13 @@ export function App() {
   // Initial data loading
   const loadInitialData = async () => {
     try {
-      const [st, tel, nav, cfg, lg] = await Promise.all([
+      const [st, tel, nav, cfg, lg, am] = await Promise.all([
         fetchStatus().catch(() => null),
         fetchTelemetry().catch(() => null),
         fetchNavigation().catch(() => null),
         fetchConfig().catch(() => null),
         fetchLogs(50).catch(() => ({ logs: [], total: 0 })),
+        fetchAutoMode().catch(() => null),
       ]);
 
       if (st) setStatus(st);
@@ -54,6 +58,7 @@ export function App() {
       if (nav) setNavigation(nav);
       if (cfg) setConfig(cfg);
       if (lg) setLogs(lg.logs);
+      if (am) setAutoMode(am);
     } finally {
       setInitialLoading(false);
     }
@@ -89,6 +94,10 @@ export function App() {
       fetchLogs(50).then((res) => setLogs(res.logs)).catch(() => {});
     });
 
+    const unsubAuto = socketService.on('auto_mode_update', (am: AutoModeStatus) => {
+      setAutoMode(am);
+    });
+
     // Periodic polling fallback in case WebSocket drops
     const pollInterval = setInterval(() => {
       if (!socketService.connected) {
@@ -103,6 +112,7 @@ export function App() {
       unsubNav();
       unsubEStop();
       unsubCmd();
+      unsubAuto();
       clearInterval(pollInterval);
       socketService.disconnect();
     };
@@ -168,13 +178,16 @@ export function App() {
           {activeTab === 'control' && (
             <ManualControlPage
               status={status}
+              autoMode={autoMode}
               onRefreshStatus={loadInitialData}
+              onRefreshAutoMode={loadInitialData}
             />
           )}
 
           {activeTab === 'vision' && (
             <AIVisionPage
               navigation={navigation}
+              autoMode={autoMode}
             />
           )}
 

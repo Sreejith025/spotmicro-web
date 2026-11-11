@@ -5,44 +5,75 @@ import {
   ArrowLeft, 
   ArrowRight, 
   ArrowUp, 
+  Bot,
+  CheckCircle2,
+  Cpu,
   Flame, 
   Gamepad2, 
   Lock, 
+  Navigation,
+  Play,
   PowerOff, 
+  Radio,
   RotateCcw, 
   RotateCw, 
   ShieldAlert, 
+  ShieldCheck,
   Sliders, 
-  Square 
+  Square,
+  XCircle 
 } from 'lucide-react';
-import { RobotStatus } from '../types';
+import { AutoModeStatus, RobotStatus } from '../types';
 import { Card } from '../components/common/Card';
 import { Badge } from '../components/common/Badge';
 import { SimulatedBanner } from '../components/common/SimulatedBanner';
-import { sendCommand, triggerEmergencyStop, resetEmergencyStop } from '../services/api';
+import { 
+  disableAutoMode, 
+  enableAutoMode, 
+  resetEmergencyStop, 
+  sendCommand, 
+  setAutoModeScenario, 
+  triggerEmergencyStop 
+} from '../services/api';
 
 interface ManualControlPageProps {
   status: RobotStatus | null;
+  autoMode: AutoModeStatus | null;
   onRefreshStatus: () => void;
+  onRefreshAutoMode: () => void;
 }
 
 export const ManualControlPage: React.FC<ManualControlPageProps> = ({
   status,
+  autoMode,
   onRefreshStatus,
+  onRefreshAutoMode,
 }) => {
   const [speed, setSpeed] = useState<number>(1.0);
   const [duration, setDuration] = useState<number>(1.0);
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [lastAck, setLastAck] = useState<{ success: boolean; msg: string; time: string } | null>(null);
   const [isSending, setIsSending] = useState(false);
+  const [isAutoSending, setIsAutoSending] = useState(false);
 
   // Hardware mode lock confirmation dialog state
   const [showHardwareWarning, setShowHardwareWarning] = useState(false);
 
   const isEmergency = status?.emergency_stop ?? false;
+  const isAutoActive = (autoMode?.state === 'ACTIVE');
+  const isAutoBlocked = (autoMode?.state === 'BLOCKED') || isEmergency;
 
   const handleCommand = async (cmd: string) => {
     if (isSending) return;
+    if (isAutoActive && cmd !== 'stop') {
+      setLastAck({
+        success: false,
+        msg: 'Auto Mode is ACTIVE with movement authority. Disable Auto Mode before manual steering.',
+        time: new Date().toLocaleTimeString(),
+      });
+      return;
+    }
+
     setIsSending(true);
     try {
       const res = await sendCommand(cmd, duration, speed);
@@ -63,6 +94,57 @@ export const ManualControlPage: React.FC<ManualControlPageProps> = ({
     }
   };
 
+  const handleToggleAutoMode = async () => {
+    if (isAutoSending) return;
+    setIsAutoSending(true);
+    try {
+      if (autoMode?.enabled) {
+        const res = await disableAutoMode();
+        setLastAck({
+          success: true,
+          msg: res.message || 'Auto Mode DISABLED: Locomotion halted.',
+          time: new Date().toLocaleTimeString(),
+        });
+      } else {
+        const res = await enableAutoMode();
+        setLastAck({
+          success: true,
+          msg: res.message || 'Auto Mode ENABLED: Autonomous navigation active.',
+          time: new Date().toLocaleTimeString(),
+        });
+      }
+      onRefreshStatus();
+      onRefreshAutoMode();
+    } catch (err: any) {
+      setLastAck({
+        success: false,
+        msg: err.message || 'Failed to toggle Auto Mode',
+        time: new Date().toLocaleTimeString(),
+      });
+    } finally {
+      setIsAutoSending(false);
+    }
+  };
+
+  const handleSelectScenario = async (scenKey: string) => {
+    try {
+      await setAutoModeScenario(scenKey);
+      setLastAck({
+        success: true,
+        msg: `Applied autonomous test scenario: ${scenKey}`,
+        time: new Date().toLocaleTimeString(),
+      });
+      onRefreshStatus();
+      onRefreshAutoMode();
+    } catch (err: any) {
+      setLastAck({
+        success: false,
+        msg: err.message || `Failed to apply scenario ${scenKey}`,
+        time: new Date().toLocaleTimeString(),
+      });
+    }
+  };
+
   const handleEStop = async () => {
     try {
       const res = await triggerEmergencyStop();
@@ -72,6 +154,7 @@ export const ManualControlPage: React.FC<ManualControlPageProps> = ({
         time: new Date().toLocaleTimeString(),
       });
       onRefreshStatus();
+      onRefreshAutoMode();
     } catch (err: any) {
       setLastAck({
         success: false,
@@ -90,6 +173,7 @@ export const ManualControlPage: React.FC<ManualControlPageProps> = ({
         time: new Date().toLocaleTimeString(),
       });
       onRefreshStatus();
+      onRefreshAutoMode();
     } catch (err: any) {
       setLastAck({
         success: false,
@@ -175,8 +259,148 @@ export const ManualControlPage: React.FC<ManualControlPageProps> = ({
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Left Column: Directional Pad & Quick Actions */}
+        {/* Left Column: Auto Mode & Directional Pad */}
         <div className="lg:col-span-2 space-y-6">
+          {/* AUTO MODE PANEL */}
+          <Card
+            title="AUTO MODE"
+            subtitle="Autonomous Perception & Navigation Pipeline (Simulation)"
+            action={
+              autoMode?.state === 'BLOCKED' || isEmergency ? (
+                <Badge variant="red" pulse>BLOCKED BY EMERGENCY STOP</Badge>
+              ) : autoMode?.state === 'ACTIVE' ? (
+                <Badge variant="green" pulse>ACTIVE</Badge>
+              ) : autoMode?.state === 'STOPPED' ? (
+                <Badge variant="amber">STOPPED</Badge>
+              ) : autoMode?.state === 'READY' ? (
+                <Badge variant="teal">READY</Badge>
+              ) : (
+                <Badge variant="slate">DISABLED</Badge>
+              )
+            }
+          >
+            <div className="space-y-4">
+              {/* Primary Controls & Command Readout */}
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                <div>
+                  {autoMode?.enabled ? (
+                    <button
+                      onClick={handleToggleAutoMode}
+                      disabled={isAutoSending}
+                      className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-fiery-crimson text-white font-mono font-bold text-xs uppercase tracking-wider hover:bg-fiery-crimson-600 transition shadow flex items-center justify-center gap-2 active:scale-95 disabled:opacity-50"
+                    >
+                      <Square className="w-4 h-4 fill-current" />
+                      <span>DISABLE AUTO MODE</span>
+                    </button>
+                  ) : (
+                    <button
+                      onClick={handleToggleAutoMode}
+                      disabled={isEmergency || isAutoSending}
+                      className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-fiery-teal text-white font-mono font-bold text-xs uppercase tracking-wider hover:bg-fiery-teal-600 transition shadow flex items-center justify-center gap-2 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      <Play className="w-4 h-4 fill-current" />
+                      <span>ENABLE AUTO MODE</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 font-mono text-xs text-slate-600">
+                  <span>AUTONOMOUS COMMAND:</span>
+                  <span className="font-bold text-xs px-2.5 py-1 rounded bg-white border border-slate-300 text-slate-800 uppercase shadow-2xs">
+                    {autoMode?.current_command ?? 'STOP'}
+                  </span>
+                </div>
+              </div>
+
+              {/* Status Indicators Grid */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 font-mono text-xs">
+                {/* AI Detection */}
+                <div className="p-3 rounded-xl bg-white border border-slate-200 space-y-1">
+                  <div className="text-[10px] text-slate-500 uppercase tracking-wider">AI DETECTION</div>
+                  <div className="flex items-center gap-1.5 font-bold">
+                    <Radio className={`w-3.5 h-3.5 ${autoMode?.ai_detection ? 'text-emerald-600 animate-pulse' : 'text-slate-400'}`} />
+                    <span className={autoMode?.ai_detection ? 'text-emerald-700' : 'text-slate-600'}>
+                      {autoMode?.ai_detection ? 'ON' : 'OFF'}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Auto Navigation */}
+                <div className="p-3 rounded-xl bg-white border border-slate-200 space-y-1">
+                  <div className="text-[10px] text-slate-500 uppercase tracking-wider">AUTO NAVIGATION</div>
+                  <div className="flex items-center gap-1.5 font-bold">
+                    <Navigation className={`w-3.5 h-3.5 ${autoMode?.auto_navigation ? 'text-emerald-600' : 'text-slate-400'}`} />
+                    <span className={autoMode?.auto_navigation ? 'text-emerald-700' : 'text-slate-600'}>
+                      {autoMode?.auto_navigation ? 'ON' : 'OFF'}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Movement Authority */}
+                <div className="p-3 rounded-xl bg-white border border-slate-200 space-y-1">
+                  <div className="text-[10px] text-slate-500 uppercase tracking-wider">MOVEMENT AUTHORITY</div>
+                  <div className="flex items-center gap-1.5 font-bold">
+                    <ShieldCheck className={`w-3.5 h-3.5 ${autoMode?.movement_authority ? 'text-emerald-600' : 'text-fiery-amber-600'}`} />
+                    <span className={autoMode?.movement_authority ? 'text-emerald-700' : 'text-fiery-rust-700'}>
+                      {autoMode?.movement_authority ? 'GRANTED' : 'BLOCKED'}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Safety State */}
+                <div className="p-3 rounded-xl bg-white border border-slate-200 space-y-1">
+                  <div className="text-[10px] text-slate-500 uppercase tracking-wider">SAFETY STATE</div>
+                  <div className="flex items-center gap-1.5 font-bold">
+                    {autoMode?.safety_state === 'SAFE' ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                    ) : (
+                      <XCircle className="w-3.5 h-3.5 text-fiery-crimson" />
+                    )}
+                    <span className={autoMode?.safety_state === 'SAFE' ? 'text-emerald-700' : 'text-fiery-crimson-700'}>
+                      {autoMode?.safety_state ?? 'SAFE'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Simulation Scenario Quick Trigger */}
+              <div className="pt-2 border-t border-slate-100">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-[11px] font-mono text-slate-500 font-semibold uppercase tracking-wider">
+                    TEST SIMULATION SCENARIO:
+                  </span>
+                  <span className="text-[10px] font-mono text-slate-400">
+                    Active: <strong className="text-fiery-teal uppercase">{autoMode?.scenario ?? 'nominal'}</strong>
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { key: 'nominal', label: '1. Clear (Forward)' },
+                    { key: 'obstacle_front', label: '2. Front Obstacle (Stop)' },
+                    { key: 'obstacle_left', label: '3. Obstacle Left (Right)' },
+                    { key: 'obstacle_right', label: '4. Obstacle Right (Left)' },
+                    { key: 'person_center', label: '5. Person in Path (Stop)' },
+                    { key: 'stairs_ahead', label: '6. Stairs Ahead (Stop)' },
+                    { key: 'sensor_failure', label: '7. Sensor Failure (Rule 9)' },
+                  ].map((scen) => (
+                    <button
+                      key={scen.key}
+                      onClick={() => handleSelectScenario(scen.key)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-mono transition border ${
+                        autoMode?.scenario === scen.key
+                          ? 'bg-fiery-teal-50 text-fiery-teal-800 border-fiery-teal font-bold shadow-2xs'
+                          : 'bg-white text-slate-600 hover:bg-slate-50 border-slate-200'
+                      }`}
+                    >
+                      {scen.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </Card>
+
+          {/* Directional Locomotion Controls Card */}
           <Card
             title="Directional Locomotion Controls"
             subtitle="D-Pad Control / Keyboard (W, A, S, D, Space to Stop)"
@@ -186,13 +410,22 @@ export const ManualControlPage: React.FC<ManualControlPageProps> = ({
               </Badge>
             }
           >
+            {isAutoActive && (
+              <div className="p-3 mb-4 rounded-xl bg-fiery-teal-50 border border-fiery-teal-300 text-fiery-teal-900 font-mono text-xs flex items-center gap-2.5 shadow-2xs">
+                <ShieldCheck className="w-4 h-4 text-fiery-teal flex-shrink-0" />
+                <span>
+                  <strong>AUTO MODE ACTIVE:</strong> Automatic Navigation holds movement authority. Manual movement controls are locked. Press STOP or Disable Auto Mode to steer manually.
+                </span>
+              </div>
+            )}
+
             <div className="py-6 flex flex-col items-center justify-center">
               {/* D-Pad Layout */}
               <div className="grid grid-cols-3 gap-3 w-64 max-w-full">
                 <div />
                 {/* FORWARD */}
                 <button
-                  disabled={isEmergency}
+                  disabled={isEmergency || isAutoActive}
                   onClick={() => handleCommand('forward')}
                   className={`h-16 rounded-xl flex flex-col items-center justify-center transition border font-mono font-bold text-xs uppercase shadow-xs ${
                     activeKey === 'forward'
@@ -207,7 +440,7 @@ export const ManualControlPage: React.FC<ManualControlPageProps> = ({
 
                 {/* TURN LEFT */}
                 <button
-                  disabled={isEmergency}
+                  disabled={isEmergency || isAutoActive}
                   onClick={() => handleCommand('left')}
                   className={`h-16 rounded-xl flex flex-col items-center justify-center transition border font-mono font-bold text-xs uppercase shadow-xs ${
                     activeKey === 'left'
@@ -219,7 +452,7 @@ export const ManualControlPage: React.FC<ManualControlPageProps> = ({
                   <span>LEFT</span>
                 </button>
 
-                {/* STOP (Center) */}
+                {/* STOP (Center) - ALWAYS ACTIVE */}
                 <button
                   onClick={() => handleCommand('stop')}
                   className={`h-16 rounded-xl flex flex-col items-center justify-center transition border font-mono font-bold text-xs uppercase shadow-xs ${
@@ -234,7 +467,7 @@ export const ManualControlPage: React.FC<ManualControlPageProps> = ({
 
                 {/* TURN RIGHT */}
                 <button
-                  disabled={isEmergency}
+                  disabled={isEmergency || isAutoActive}
                   onClick={() => handleCommand('right')}
                   className={`h-16 rounded-xl flex flex-col items-center justify-center transition border font-mono font-bold text-xs uppercase shadow-xs ${
                     activeKey === 'right'
@@ -249,7 +482,7 @@ export const ManualControlPage: React.FC<ManualControlPageProps> = ({
                 <div />
                 {/* BACKWARD */}
                 <button
-                  disabled={isEmergency}
+                  disabled={isEmergency || isAutoActive}
                   onClick={() => handleCommand('backward')}
                   className={`h-16 rounded-xl flex flex-col items-center justify-center transition border font-mono font-bold text-xs uppercase shadow-xs ${
                     activeKey === 'backward'
@@ -266,16 +499,16 @@ export const ManualControlPage: React.FC<ManualControlPageProps> = ({
               {/* Secondary Posture Controls: STAND / SIT */}
               <div className="mt-8 flex items-center gap-4 w-full max-w-sm justify-center">
                 <button
-                  disabled={isEmergency}
+                  disabled={isEmergency || isAutoActive}
                   onClick={() => handleCommand('stand')}
-                  className="flex-1 py-3 px-4 rounded-xl bg-white hover:bg-fiery-teal-50 border border-slate-300 hover:border-fiery-teal text-fiery-teal font-mono font-bold text-xs tracking-wider uppercase transition shadow-xs disabled:opacity-40"
+                  className="flex-1 py-3 px-4 rounded-xl bg-white hover:bg-fiery-teal-50 border border-slate-300 hover:border-fiery-teal text-fiery-teal font-mono font-bold text-xs tracking-wider uppercase transition shadow-xs disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   STAND UP
                 </button>
                 <button
-                  disabled={isEmergency}
+                  disabled={isEmergency || isAutoActive}
                   onClick={() => handleCommand('sit')}
-                  className="flex-1 py-3 px-4 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 hover:border-fiery-rust text-slate-700 hover:text-fiery-rust font-mono font-bold text-xs tracking-wider uppercase transition shadow-xs disabled:opacity-40"
+                  className="flex-1 py-3 px-4 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 hover:border-fiery-rust text-slate-700 hover:text-fiery-rust font-mono font-bold text-xs tracking-wider uppercase transition shadow-xs disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   SIT DOWN
                 </button>
