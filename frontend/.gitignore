@@ -11,15 +11,23 @@ lerna-debug.log*
 report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 
 # Dependencies
-node_modules
-dist
-dist-ssr
+node_modules/
+dist/
+dist-ssr/
 *.local
 
+# Environment variables & secrets
+.env
+.env.*
+.env*.local
+!.env.example
+*.key
+*.pem
+
 # Editor directories and files
-.vscode/*
+.vscode/
 !.vscode/extensions.json
-.idea
+.idea/
 .DS_Store
 *.suo
 *.ntvs*
@@ -30,5 +38,6 @@ dist-ssr
 # TypeScript & Vite cache
 *.tsbuildinfo
 tsconfig.tsbuildinfo
+.vite/
 vite.config.ts.timestamp-*
 vite.config.js.timestamp-*

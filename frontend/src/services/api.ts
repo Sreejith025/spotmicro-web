@@ -1,4 +1,14 @@
-import { AutoModeStatus, ConfigData, LogEntry, NavigationData, RobotStatus, TelemetryData } from '../types';
+import { 
+  AutoModeStatus, 
+  ConfigData, 
+  DestinationAutoStatus,
+  LogEntry, 
+  NavigationData, 
+  RobotStatus, 
+  RoutePlan,
+  SimulatedDestination,
+  TelemetryData 
+} from '../types';
 
 // Support production backend URL or fallback to local development proxy
 const rawBase = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
@@ -110,5 +120,119 @@ export async function setAutoModeScenario(scenario: string): Promise<{ status: s
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Failed to set auto mode scenario');
+  return data;
+}
+
+export async function fetchDestinations(): Promise<{ destinations: SimulatedDestination[] }> {
+  const res = await fetch(`${API_BASE}/destinations`);
+  if (!res.ok) throw new Error('Failed to fetch destinations list');
+  return res.json();
+}
+
+export async function fetchDestinationAuto(): Promise<DestinationAutoStatus> {
+  const res = await fetch(`${API_BASE}/destination-auto`);
+  if (!res.ok) throw new Error('Failed to fetch destination auto status');
+  return res.json();
+}
+
+export async function enableDestinationAuto(): Promise<DestinationAutoStatus & { message: string }> {
+  const res = await fetch(`${API_BASE}/destination-auto/enable`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.reason || data.error || 'Failed to enable destination auto');
+  return data;
+}
+
+export async function disableDestinationAuto(): Promise<DestinationAutoStatus & { message: string }> {
+  const res = await fetch(`${API_BASE}/destination-auto/disable`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.reason || data.error || 'Failed to disable destination auto');
+  return data;
+}
+
+export async function selectDestination(destination_id: string, plan_route = true): Promise<DestinationAutoStatus & { message: string }> {
+  const res = await fetch(`${API_BASE}/destination-auto/destination`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ destination_id, plan_route }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to select destination');
+  return data;
+}
+
+export async function setDestinationCoordinates(
+  x: number,
+  y: number,
+  name?: string,
+  plan_route = false
+): Promise<DestinationAutoStatus & { message: string }> {
+  const res = await fetch(`${API_BASE}/destination-auto/destination`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ x, y, name, plan_route }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to set destination coordinates');
+  return data;
+}
+
+export async function clearDestination(): Promise<DestinationAutoStatus & { message: string }> {
+  const res = await fetch(`${API_BASE}/destination-auto/clear`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || data.reason || 'Failed to clear destination');
+  return data;
+}
+
+export async function fetchDestinationRoute(): Promise<{
+  status: string;
+  route: RoutePlan | null;
+  destination: SimulatedDestination | null;
+  current_position: any;
+  distance_remaining: number;
+  total_distance: number;
+}> {
+  const res = await fetch(`${API_BASE}/destination-auto/route`);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to fetch destination route');
+  return data;
+}
+
+export async function startDestinationNavigation(): Promise<DestinationAutoStatus & { message: string }> {
+  const res = await fetch(`${API_BASE}/destination-auto/start`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.reason || data.error || 'Failed to start destination navigation');
+  return data;
+}
+
+export async function stopDestinationNavigation(): Promise<DestinationAutoStatus & { message: string }> {
+  const res = await fetch(`${API_BASE}/destination-auto/stop`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.reason || data.error || 'Failed to stop destination navigation');
+  return data;
+}
+
+export async function setDestinationAutoScenario(scenario: string): Promise<DestinationAutoStatus & { message: string; active_scenario: string }> {
+  const res = await fetch(`${API_BASE}/destination-auto/scenario`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scenario }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to set destination scenario');
   return data;
 }

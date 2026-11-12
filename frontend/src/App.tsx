@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { 
   AutoModeStatus,
   ConfigData, 
+  DestinationAutoStatus,
   LogEntry, 
   NavigationData, 
   RobotStatus, 
@@ -11,6 +12,7 @@ import {
 import { 
   fetchAutoMode,
   fetchConfig, 
+  fetchDestinationAuto,
   fetchLogs, 
   fetchNavigation, 
   fetchStatus, 
@@ -36,6 +38,7 @@ export function App() {
   const [navigation, setNavigation] = useState<NavigationData | null>(null);
   const [config, setConfig] = useState<ConfigData | null>(null);
   const [autoMode, setAutoMode] = useState<AutoModeStatus | null>(null);
+  const [destinationAuto, setDestinationAuto] = useState<DestinationAutoStatus | null>(null);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [socketConnected, setSocketConnected] = useState<boolean>(false);
   const [mobileOpen, setMobileOpen] = useState<boolean>(false);
@@ -44,13 +47,14 @@ export function App() {
   // Initial data loading
   const loadInitialData = async () => {
     try {
-      const [st, tel, nav, cfg, lg, am] = await Promise.all([
+      const [st, tel, nav, cfg, lg, am, da] = await Promise.all([
         fetchStatus().catch(() => null),
         fetchTelemetry().catch(() => null),
         fetchNavigation().catch(() => null),
         fetchConfig().catch(() => null),
         fetchLogs(50).catch(() => ({ logs: [], total: 0 })),
         fetchAutoMode().catch(() => null),
+        fetchDestinationAuto().catch(() => null),
       ]);
 
       if (st) setStatus(st);
@@ -59,6 +63,7 @@ export function App() {
       if (cfg) setConfig(cfg);
       if (lg) setLogs(lg.logs);
       if (am) setAutoMode(am);
+      if (da) setDestinationAuto(da);
     } finally {
       setInitialLoading(false);
     }
@@ -98,6 +103,10 @@ export function App() {
       setAutoMode(am);
     });
 
+    const unsubDestAuto = socketService.on('destination_auto_update', (da: DestinationAutoStatus) => {
+      setDestinationAuto(da);
+    });
+
     // Periodic polling fallback in case WebSocket drops
     const pollInterval = setInterval(() => {
       if (!socketService.connected) {
@@ -113,6 +122,7 @@ export function App() {
       unsubEStop();
       unsubCmd();
       unsubAuto();
+      unsubDestAuto();
       clearInterval(pollInterval);
       socketService.disconnect();
     };
@@ -179,8 +189,10 @@ export function App() {
             <ManualControlPage
               status={status}
               autoMode={autoMode}
+              destinationAuto={destinationAuto}
               onRefreshStatus={loadInitialData}
               onRefreshAutoMode={loadInitialData}
+              onRefreshDestinationAuto={loadInitialData}
             />
           )}
 
@@ -188,6 +200,7 @@ export function App() {
             <AIVisionPage
               navigation={navigation}
               autoMode={autoMode}
+              destinationAuto={destinationAuto}
             />
           )}
 

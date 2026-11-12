@@ -12,7 +12,7 @@ import {
   ShieldAlert, 
   Zap 
 } from 'lucide-react';
-import { AutoModeStatus, NavigationData } from '../types';
+import { AutoModeStatus, DestinationAutoStatus, NavigationData } from '../types';
 import { Card } from '../components/common/Card';
 import { Badge } from '../components/common/Badge';
 import { SimulatedBanner } from '../components/common/SimulatedBanner';
@@ -20,10 +20,12 @@ import { SimulatedBanner } from '../components/common/SimulatedBanner';
 interface AIVisionPageProps {
   navigation: NavigationData | null;
   autoMode?: AutoModeStatus | null;
+  destinationAuto?: DestinationAutoStatus | null;
 }
 
-export const AIVisionPage: React.FC<AIVisionPageProps> = ({ navigation, autoMode }) => {
+export const AIVisionPage: React.FC<AIVisionPageProps> = ({ navigation, autoMode, destinationAuto }) => {
   const [streamOnline, setStreamOnline] = useState(true);
+  const isAIDetecting = autoMode?.ai_detection || destinationAuto?.state === 'NAVIGATING' || destinationAuto?.state === 'OBSTACLE_AVOIDANCE';
   const decision = navigation?.decision?.command ?? 'STOP';
   const reason = navigation?.decision?.reason ?? 'No decision emitted';
   const detections = navigation?.detections ?? [];
@@ -54,8 +56,8 @@ export const AIVisionPage: React.FC<AIVisionPageProps> = ({ navigation, autoMode
               <Badge variant="teal" className="text-[10px]">SIMULATION</Badge>
               <span className="text-slate-400">|</span>
               <span className="text-slate-600">AI Detection:</span>
-              <Badge variant={autoMode?.ai_detection ? 'green' : 'slate'} pulse={Boolean(autoMode?.ai_detection)} className="text-[10px]">
-                {autoMode?.ai_detection ? 'ACTIVE' : 'STANDBY'}
+              <Badge variant={isAIDetecting ? 'green' : 'slate'} pulse={Boolean(isAIDetecting)} className="text-[10px]">
+                {isAIDetecting ? 'ACTIVE' : 'STANDBY'}
               </Badge>
             </div>
             <p className="text-[11px] text-slate-500 mt-1">

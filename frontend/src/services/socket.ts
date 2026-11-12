@@ -70,6 +70,10 @@ class SocketService {
     this.socket.on('auto_mode_update', (data) => {
       this.emitLocal('auto_mode_update', data);
     });
+
+    this.socket.on('destination_auto_update', (data) => {
+      this.emitLocal('destination_auto_update', data);
+    });
   }
 
   disconnect() {

@@ -106,7 +106,7 @@ export const NavigationLogsPage: React.FC<NavigationLogsPageProps> = ({
 
           {/* Category Tabs */}
           <div className="flex items-center gap-1.5 overflow-x-auto text-xs font-mono">
-            {['all', 'auto', 'command', 'safety', 'scenario', 'timeout', 'system'].map((cat) => (
+            {['all', 'auto', 'destination', 'command', 'safety', 'scenario', 'timeout', 'system'].map((cat) => (
               <button
                 key={cat}
                 onClick={() => setFilterCategory(cat)}

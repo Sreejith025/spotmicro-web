@@ -1,44 +1,98 @@
-# Dependencies
+# Byte-compiled / Python backend cache & virtual environments
+__pycache__/
+_pycache_/
+pycache/
+backend/__pycache__/
+*.py[cod]
+*.pyo
+*$py.class
+.venv/
+venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node dependencies & package managers
 node_modules/
+frontend/node_modules/
 .pnp
 .pnp.js
+.npm/
 
 # Production build outputs
 dist/
+frontend/dist/
 dist-ssr/
 build/
 out/
 
-# TypeScript build cache
+# TypeScript & Vite build cache
 *.tsbuildinfo
 tsconfig.tsbuildinfo
-
-# Vite temporary timestamp files
+frontend/tsconfig.tsbuildinfo
+.vite/
+frontend/.vite/
 vite.config.ts.timestamp-*
 vite.config.js.timestamp-*
+frontend/vite.config.ts.timestamp-*
+frontend/vite.config.js.timestamp-*
+.eslintcache
 
-# Logs
+# Local environment variables and secrets (safeguards production & deployment)
+.env
+.env.*
+.env*.local
+!.env.example
+frontend/.env
+frontend/.env.*
+frontend/.env*.local
+!frontend/.env.example
+*.key
+*.pem
+*.cert
+*.crt
+
+# Machine Learning weights & run artifacts
+runs/
+weights/
+*.pt
+*.onnx
+*.engine
+*.weights
+*.tflite
+*.ckpt
+*.h5
+*.pkl
+
+# Logs & diagnostic reports
 *.log
+logs/
+report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
-# Local environment variables
-.env
-.env*.local
-
-# Python backend cache & virtual environments
-__pycache__/
-*.py[cod]
-*$py.class
-.venv/
-venv/
-env/
-
 # Editor & OS files
 .DS_Store
+.DS_Store?
+._*
 Thumbs.db
+desktop.ini
+.vscode/
+!.vscode/extensions.json
+.idea/
 *.swp
 *.swo
+*~
+*.suo
+*.ntvs*
+*.njsproj
+*.sln

@@ -165,6 +165,152 @@ class SimulationState:
     auto_current_command: str = "STOP"
 
 
+@dataclass
+class Position:
+    """2D simulation coordinate position."""
+    x: float = 0.0
+    y: float = 0.0
+
+
+@dataclass
+class Waypoint:
+    """Navigation waypoint with sequence number."""
+    x: float
+    y: float
+    sequence: int
+
+
+@dataclass
+class Destination:
+    """Simulated goal destination."""
+    id: str
+    name: str
+    position: Position
+    description: str = ""
+
+
+@dataclass
+class Route:
+    """Planned waypoint route to a destination."""
+    destination_id: str
+    waypoints: List[Waypoint]
+    total_distance: float
+
+
+# Predefined simulated locations for testing & demonstration
+SIMULATED_DESTINATIONS: Dict[str, Destination] = {
+    "START_POINT": Destination(
+        id="START_POINT",
+        name="Start Point",
+        position=Position(0.0, 0.0),
+        description="Home docking origin (0, 0)",
+    ),
+    "KITCHEN": Destination(
+        id="KITCHEN",
+        name="Kitchen",
+        position=Position(10.0, 8.0),
+        description="Kitchen pantry counter (10, 8)",
+    ),
+    "LIVING_ROOM": Destination(
+        id="LIVING_ROOM",
+        name="Living Room",
+        position=Position(5.0, 12.0),
+        description="Living room seating area (5, 12)",
+    ),
+    "CHARGING_STATION": Destination(
+        id="CHARGING_STATION",
+        name="Charging Station",
+        position=Position(-5.0, 4.0),
+        description="Auxiliary charging station (-5, 4)",
+    ),
+    "BEDROOM": Destination(
+        id="BEDROOM",
+        name="Bedroom",
+        position=Position(-8.0, 10.0),
+        description="Master bedroom entrance (-8, 10)",
+    ),
+}
+
+
+# Configured 2D simulation operating boundary (1.5 km circular radius)
+MAX_DESTINATION_DISTANCE_METERS = 1500.0
+
+SIMULATION_BOUNDS = {
+    "x_min": -1500.0,
+    "x_max": 1500.0,
+    "y_min": -1500.0,
+    "y_max": 1500.0,
+    "max_radius": MAX_DESTINATION_DISTANCE_METERS,
+}
+
+
+def plan_simple_route(start: Position, dest: Position, dest_id: str = "CUSTOM") -> Route:
+    """
+    Computes a deterministic, modular waypoint route between start and arbitrary destination.
+    Interpolates evenly spaced intermediate waypoints along the direct vector.
+    For short routes (<=20m), uses legacy ~2m spacing (2 to 6 waypoints) to preserve existing behavior and tests.
+    For long routes (>20m up to 1.5km), uses sensible spacing of 100m-300m (approx 150m spacing, 4 to 15 waypoints).
+    Example: (0, 0) -> (8.4, 6.2) produces waypoints with direct distance 10.4m.
+             (0, 0) -> (1500, 0) produces 10 waypoints with spacing 150m.
+    """
+    x0, y0 = round(start.x, 2), round(start.y, 2)
+    xd, yd = round(dest.x, 2), round(dest.y, 2)
+
+    dx = xd - x0
+    dy = yd - y0
+    direct_dist = math.hypot(dx, dy)
+
+    waypoints: List[Waypoint] = []
+    if direct_dist <= 0.5:
+        # Already at destination within threshold
+        waypoints.append(Waypoint(x=xd, y=yd, sequence=1))
+    elif direct_dist <= 20.0:
+        # Legacy short-route behavior: ~1 waypoint per 2m, bounded between 2 and 6 waypoints
+        num_segments = max(2, min(6, int(math.ceil(direct_dist / 2.0))))
+        for i in range(1, num_segments + 1):
+            ratio = i / float(num_segments)
+            wp_x = round(x0 + dx * ratio, 2)
+            wp_y = round(y0 + dy * ratio, 2)
+            waypoints.append(Waypoint(x=wp_x, y=wp_y, sequence=i))
+    else:
+        # Long route strategy: 100m-300m spacing (target ~150m spacing, 4-15 waypoints)
+        # e.g., 500m -> 4 waypoints (~125m); 1000m -> 7 waypoints (~143m); 1500m -> 10 waypoints (150m)
+        num_segments = max(4, min(15, int(math.ceil(direct_dist / 150.0))))
+        for i in range(1, num_segments + 1):
+            ratio = i / float(num_segments)
+            wp_x = round(x0 + dx * ratio, 2)
+            wp_y = round(y0 + dy * ratio, 2)
+            waypoints.append(Waypoint(x=wp_x, y=wp_y, sequence=i))
+
+    total_dist = round(direct_dist, 2)
+
+    return Route(
+        destination_id=dest_id,
+        waypoints=waypoints,
+        total_distance=total_dist,
+    )
+
+
+@dataclass
+class DestinationAutoState:
+    """State machine and telemetry for Destination Auto Mode."""
+    enabled: bool = False
+    state: str = "IDLE"  # IDLE, DESTINATION_SELECTED, ROUTE_PLANNED, NAVIGATING, OBSTACLE_AVOIDANCE, ARRIVED, STOPPED, BLOCKED
+    destination_id: Optional[str] = None
+    destination_name: Optional[str] = None
+    destination_position: Optional[Position] = None
+    current_position: Position = field(default_factory=lambda: Position(0.0, 0.0))
+    heading: float = 0.0  # degrees: 0 = +X, 90 = +Y
+    route_waypoints: List[Waypoint] = field(default_factory=list)
+    total_distance: float = 0.0
+    current_waypoint_index: int = 0
+    arrival_threshold: float = 0.5
+    current_command: str = "STOP"
+    safety_state: str = "SAFE"  # SAFE, STOPPED, BLOCKED
+    movement_authority: bool = False
+    active_scenario: str = "destination_nominal"
+
+
 class SpotMicroSimulator:
     """
     Simulation backend maintaining robot state, processing virtual movement,
@@ -323,16 +469,120 @@ class SpotMicroSimulator:
                 {"class": "obstacle", "confidence": 0.85, "bbox": [0.3, 0.4, 0.7, 0.8]}
             ],
         },
+        # Destination Auto Mode Test Scenarios
+        "destination_nominal": {
+            "name": "Destination: Nominal Path",
+            "description": "Clear corridor to waypoint -> NAVIGATING (FORWARD)",
+            "front_dist": 130.0,
+            "left_dist": 75.0,
+            "right_dist": 80.0,
+            "rear_dist": 110.0,
+            "roll": 0.0,
+            "pitch": 0.0,
+            "detections": [],
+        },
+        "destination_obstacle_front": {
+            "name": "Destination: Obstacle Ahead",
+            "description": "Front obstacle <30cm while navigating -> OBSTACLE_AVOIDANCE (STOP)",
+            "front_dist": 25.0,
+            "left_dist": 50.0,
+            "right_dist": 50.0,
+            "rear_dist": 90.0,
+            "roll": 0.0,
+            "pitch": 0.0,
+            "detections": [
+                {"class": "obstacle", "confidence": 0.88, "bbox": [0.35, 0.35, 0.65, 0.75]}
+            ],
+        },
+        "destination_obstacle_left": {
+            "name": "Destination: Obstacle Left",
+            "description": "Obstacle on left flank (<35cm) -> OBSTACLE_AVOIDANCE (TURN_RIGHT)",
+            "front_dist": 50.0,
+            "left_dist": 20.0,
+            "right_dist": 85.0,
+            "rear_dist": 90.0,
+            "roll": 0.0,
+            "pitch": 0.0,
+            "detections": [
+                {"class": "obstacle", "confidence": 0.85, "bbox": [0.10, 0.35, 0.40, 0.75]}
+            ],
+        },
+        "destination_obstacle_right": {
+            "name": "Destination: Obstacle Right",
+            "description": "Obstacle on right flank (<35cm) -> OBSTACLE_AVOIDANCE (TURN_LEFT)",
+            "front_dist": 50.0,
+            "left_dist": 85.0,
+            "right_dist": 20.0,
+            "rear_dist": 90.0,
+            "roll": 0.0,
+            "pitch": 0.0,
+            "detections": [
+                {"class": "obstacle", "confidence": 0.85, "bbox": [0.60, 0.35, 0.90, 0.75]}
+            ],
+        },
+        "destination_person_center": {
+            "name": "Destination: Person in Path",
+            "description": "Pedestrian in corridor -> Safety STOP (STOPPED)",
+            "front_dist": 120.0,
+            "left_dist": 70.0,
+            "right_dist": 75.0,
+            "rear_dist": 110.0,
+            "roll": 0.0,
+            "pitch": 0.0,
+            "detections": [
+                {"class": "person", "confidence": 0.92, "bbox": [0.38, 0.22, 0.62, 0.88]}
+            ],
+        },
+        "destination_stairs_ahead": {
+            "name": "Destination: Stairs Ahead",
+            "description": "Stairs detected ahead -> Safety STOP (STOPPED)",
+            "front_dist": 110.0,
+            "left_dist": 70.0,
+            "right_dist": 75.0,
+            "rear_dist": 110.0,
+            "roll": 0.0,
+            "pitch": 0.0,
+            "detections": [
+                {"class": "stairs", "confidence": 0.90, "bbox": [0.32, 0.40, 0.68, 0.85]}
+            ],
+        },
+        "destination_sensor_failure": {
+            "name": "Destination: Sensor Failure",
+            "description": "Front ultrasonic missing -> Rule 9 safety WAIT/STOP",
+            "front_dist": None,
+            "left_dist": 70.0,
+            "right_dist": 70.0,
+            "rear_dist": 90.0,
+            "roll": 0.0,
+            "pitch": 0.0,
+            "detections": [],
+        },
+        "destination_arrival": {
+            "name": "Destination: Arrival Trigger",
+            "description": "Simulates immediate arrival at current waypoint/destination -> ARRIVED (STOP)",
+            "front_dist": 130.0,
+            "left_dist": 75.0,
+            "right_dist": 80.0,
+            "rear_dist": 110.0,
+            "roll": 0.0,
+            "pitch": 0.0,
+            "detections": [],
+        },
     }
 
     def __init__(self):
         self.state = SimulationState()
+        self.dest_state = DestinationAutoState()
         self._lock = threading.RLock()
         self.logs: deque = deque(maxlen=200)
 
         # Track last logged auto mode decision to avoid spamming circular buffer
         self._last_logged_auto_decision: Tuple[Optional[str], Optional[str]] = (None, None)
         self._last_logged_auto_time: float = 0.0
+
+        # Track last logged destination decision
+        self._last_logged_dest_decision: Tuple[Optional[str], Optional[str], Optional[str], Optional[int]] = (None, None, None, None)
+        self._last_logged_dest_time: float = 0.0
 
         # Initialize the authentic NavigationDecisionEngine
         nav_config = NavigationConfig(
@@ -397,6 +647,8 @@ class SpotMicroSimulator:
 
         with self._lock:
             self.state.active_scenario = scenario_key
+            if scenario_key.startswith("destination_"):
+                self.dest_state.active_scenario = scenario_key
             self.state.ultrasonic_distances = {
                 "front": scen["front_dist"],
                 "left": scen["left_dist"],
@@ -419,6 +671,7 @@ class SpotMicroSimulator:
         # Run decision engine on the scenario
         self._evaluate_navigation_decision()
         self._step_auto_mode()
+        self._step_destination_auto()
         self.add_log("scenario", "INFO", f"Applied simulation scenario: {scen['name']} ({scen['description']})")
         return True
 
@@ -489,12 +742,14 @@ class SpotMicroSimulator:
                 self.add_log("command", "WARNING", f"Blocked command '{cmd_clean}': {err}")
                 return False, err
 
-            # 3. Check Auto Mode authority (conflict prevention)
-            if self.state.auto_mode_enabled and self.state.auto_mode_state == "ACTIVE":
-                if cmd_clean != "stop":
-                    err = "Auto Mode is ACTIVE with movement authority. Disable Auto Mode before sending manual commands."
-                    self.add_log("command", "WARNING", f"Blocked manual command '{cmd_clean}': {err}")
-                    return False, err
+            # 3. Check Auto Mode authority (conflict prevention for both autonomous modes)
+            is_free_auto_active = self.state.auto_mode_enabled and self.state.auto_mode_state == "ACTIVE"
+            is_dest_auto_active = self.dest_state.enabled and self.dest_state.state in ("NAVIGATING", "OBSTACLE_AVOIDANCE")
+            if (is_free_auto_active or is_dest_auto_active) and cmd_clean != "stop":
+                mode_label = "Free Auto Mode" if is_free_auto_active else "Destination Auto Mode"
+                err = f"{mode_label} is ACTIVE with movement authority. Disable autonomous navigation before sending manual commands."
+                self.add_log("command", "WARNING", f"Blocked manual command '{cmd_clean}': {err}")
+                return False, err
 
             # 4. Check simulated tilt safety
             roll = abs(self.state.imu_orientation.get("roll", 0.0))
@@ -541,26 +796,33 @@ class SpotMicroSimulator:
             return True, f"Simulated {cmd_clean.upper()} executed"
 
     def trigger_emergency_stop(self) -> str:
-        """Immediately halts all simulated movement and engages lock."""
+        """Immediately halts all simulated movement and engages lock for all modes."""
         with self._lock:
             self.state.emergency_stop = True
             self.state.last_command = "stop"
             self.state.current_posture = "stand"
             self.state.last_command_timestamp = time.time()
 
-            # Immediate Auto Mode lock
+            # Immediate Free Auto Mode lock
             self.state.auto_mode_enabled = False
             self.state.auto_mode_state = "BLOCKED"
             self.state.auto_movement_authority = False
             self.state.auto_safety_state = "BLOCKED"
             self.state.auto_current_command = "STOP"
 
+            # Immediate Destination Auto Mode lock
+            self.dest_state.enabled = False
+            self.dest_state.state = "BLOCKED"
+            self.dest_state.movement_authority = False
+            self.dest_state.safety_state = "BLOCKED"
+            self.dest_state.current_command = "STOP"
+
             msg = "EMERGENCY STOP ENGAGED! All simulated locomotion arrested."
             self.add_log("safety", "CRITICAL", msg)
             return msg
 
     def reset_emergency_stop(self) -> str:
-        """Clears emergency stop lock. Does NOT automatically resume Auto Mode."""
+        """Clears emergency stop lock. Does NOT automatically resume any autonomous mode."""
         with self._lock:
             self.state.emergency_stop = False
             self.state.last_command = "stop"
@@ -571,6 +833,13 @@ class SpotMicroSimulator:
             self.state.auto_movement_authority = False
             self.state.auto_safety_state = "SAFE"
             self.state.auto_current_command = "STOP"
+
+            # Destination Auto returns to STOPPED or IDLE; never auto-resumes
+            self.dest_state.enabled = False
+            self.dest_state.state = "STOPPED" if self.dest_state.destination_id else "IDLE"
+            self.dest_state.movement_authority = False
+            self.dest_state.safety_state = "SAFE"
+            self.dest_state.current_command = "STOP"
 
             msg = "Emergency Stop cleared. System returned to standby."
             self.add_log("safety", "INFO", msg)
@@ -743,6 +1012,13 @@ class SpotMicroSimulator:
                 self.add_log("auto", "WARNING", err)
                 return False, err, self.get_auto_mode()
 
+            # Mode Isolation: Stop Destination Auto if active
+            if self.dest_state.enabled or self.dest_state.state in ("NAVIGATING", "OBSTACLE_AVOIDANCE"):
+                self.dest_state.enabled = False
+                self.dest_state.state = "STOPPED" if self.dest_state.destination_id else "IDLE"
+                self.dest_state.movement_authority = False
+                self.dest_state.current_command = "STOP"
+
             self.state.auto_mode_enabled = True
             self.state.auto_ai_detection = True
             self.state.auto_navigation = True
@@ -783,7 +1059,8 @@ class SpotMicroSimulator:
 
             with self._lock:
                 # 1. Command Dead-Man Timeout for manual movement
-                if not self.state.auto_mode_enabled and self.state.last_command in ("forward", "backward", "left", "right"):
+                manual_active = not self.state.auto_mode_enabled and not (self.dest_state.enabled and self.dest_state.state in ("NAVIGATING", "OBSTACLE_AVOIDANCE"))
+                if manual_active and self.state.last_command in ("forward", "backward", "left", "right"):
                     dt = now - self.state.last_command_timestamp
                     if dt > self.state.command_timeout_s:
                         self.state.last_command = "stop"
@@ -800,9 +1077,10 @@ class SpotMicroSimulator:
                 v_clamped = min(8.4, max(6.4, self.state.battery_voltage))
                 self.state.battery_percentage = int(((v_clamped - 6.4) / 2.0) * 100)
 
-            # Re-evaluate navigation decision and step auto mode
+            # Re-evaluate navigation decision and step auto modes
             self._evaluate_navigation_decision()
             self._step_auto_mode()
+            self._step_destination_auto()
 
     def get_status(self) -> Dict[str, Any]:
         """Returns comprehensive status dictionary for API."""
@@ -826,6 +1104,7 @@ class SpotMicroSimulator:
                     "simulated": True,
                 },
                 "auto_mode": self.get_auto_mode(),
+                "destination_auto": self.get_destination_auto(),
                 "simulated": True,
                 "label": "SIMULATED / DEMO",
                 "timestamp": time.time(),
@@ -901,3 +1180,544 @@ class SpotMicroSimulator:
         with self._lock:
             log_slice = list(self.logs)[-limit:]
             return list(reversed(log_slice))
+
+    # -----------------------------------------------------------------------
+    # Destination Auto Mode Methods
+    # -----------------------------------------------------------------------
+
+    def get_destinations(self) -> List[Dict[str, Any]]:
+        """Returns list of all available simulated destinations."""
+        with self._lock:
+            return [
+                {
+                    "id": d.id,
+                    "name": d.name,
+                    "position": {"x": d.position.x, "y": d.position.y},
+                    "description": d.description,
+                }
+                for d in SIMULATED_DESTINATIONS.values()
+            ]
+
+    def get_destination_auto(self) -> Dict[str, Any]:
+        """Returns current Destination Auto status, position, route, and state machine."""
+        with self._lock:
+            dist_rem = 0.0
+            if self.dest_state.destination_position:
+                dist_rem = round(math.hypot(
+                    self.dest_state.destination_position.x - self.dest_state.current_position.x,
+                    self.dest_state.destination_position.y - self.dest_state.current_position.y,
+                ), 2)
+
+            cur_wp = None
+            if self.dest_state.route_waypoints and self.dest_state.current_waypoint_index < len(self.dest_state.route_waypoints):
+                wp = self.dest_state.route_waypoints[self.dest_state.current_waypoint_index]
+                cur_wp = {"x": wp.x, "y": wp.y, "sequence": wp.sequence}
+
+            tot_dist = self.dest_state.total_distance
+            prog = 0.0
+            if self.dest_state.state == "ARRIVED":
+                prog = 100.0
+            elif tot_dist > 0.0:
+                prog = max(0.0, min(100.0, round((1.0 - (dist_rem / tot_dist)) * 100.0, 1)))
+
+            dest_dict = None
+            if self.dest_state.destination_id and self.dest_state.destination_position:
+                dest_dict = {
+                    "id": self.dest_state.destination_id,
+                    "name": self.dest_state.destination_name,
+                    "position": {
+                        "x": self.dest_state.destination_position.x,
+                        "y": self.dest_state.destination_position.y,
+                    },
+                }
+
+            route_dict = None
+            if self.dest_state.route_waypoints:
+                route_dict = {
+                    "destination_id": self.dest_state.destination_id,
+                    "waypoints": [
+                        {"x": w.x, "y": w.y, "sequence": w.sequence}
+                        for w in self.dest_state.route_waypoints
+                    ],
+                    "total_distance": self.dest_state.total_distance,
+                }
+
+            return {
+                "enabled": self.dest_state.enabled,
+                "state": self.dest_state.state,
+                "destination": dest_dict,
+                "current_position": {
+                    "x": round(self.dest_state.current_position.x, 2),
+                    "y": round(self.dest_state.current_position.y, 2),
+                },
+                "heading": round(self.dest_state.heading, 1),
+                "route": route_dict,
+                "current_waypoint": cur_wp,
+                "current_waypoint_index": self.dest_state.current_waypoint_index,
+                "total_waypoints": len(self.dest_state.route_waypoints),
+                "distance_remaining": dist_rem,
+                "route_progress": prog,
+                "arrival_threshold": self.dest_state.arrival_threshold,
+                "current_command": self.dest_state.current_command,
+                "safety_state": self.dest_state.safety_state,
+                "movement_authority": self.dest_state.movement_authority,
+                "mode": self.state.mode,
+                "hardware_active": self.state.hardware_active,
+                "simulated": True,
+                "max_destination_distance": MAX_DESTINATION_DISTANCE_METERS,
+                "simulation_radius": MAX_DESTINATION_DISTANCE_METERS,
+                "active_scenario": self.dest_state.active_scenario,
+                "timestamp": time.time(),
+            }
+
+    def enable_destination_auto(self) -> Tuple[bool, str, Dict[str, Any]]:
+        """Enables Destination Auto mode and stops Free Auto mode if active."""
+        with self._lock:
+            if self.state.emergency_stop:
+                self.dest_state.state = "BLOCKED"
+                self.dest_state.movement_authority = False
+                err = "Cannot enable Destination Auto Mode: Emergency Stop is engaged."
+                self.add_log("destination", "WARNING", err)
+                return False, err, self.get_destination_auto()
+
+            # Mode Isolation: Stop Free Auto if enabled
+            if self.state.auto_mode_enabled:
+                self.disable_auto_mode()
+
+            self.dest_state.enabled = True
+            if self.dest_state.state in ("BLOCKED", "STOPPED"):
+                self.dest_state.state = "IDLE" if not self.dest_state.destination_id else "ROUTE_PLANNED"
+
+            msg = "Destination Auto Mode enabled (Standby)."
+            self.add_log("destination", "INFO", msg)
+            return True, msg, self.get_destination_auto()
+
+    def disable_destination_auto(self) -> Tuple[bool, str, Dict[str, Any]]:
+        """Disables Destination Auto mode and halts locomotion."""
+        with self._lock:
+            self.dest_state.enabled = False
+            self.dest_state.state = "IDLE"
+            self.dest_state.movement_authority = False
+            self.dest_state.current_command = "STOP"
+            self.dest_state.safety_state = "SAFE" if not self.state.emergency_stop else "STOPPED"
+            self.state.last_command = "stop"
+            self.state.current_posture = "stand"
+            self.state.last_command_timestamp = time.time()
+
+            msg = "Destination Auto Mode disabled."
+            self.add_log("destination", "INFO", msg)
+            return True, msg, self.get_destination_auto()
+
+    def set_destination_coordinates(
+        self,
+        x: Any,
+        y: Any,
+        name: Optional[str] = None,
+        plan_route: bool = False,
+        dest_id: Optional[str] = None,
+    ) -> Tuple[bool, str, Dict[str, Any]]:
+        """
+        Sets arbitrary valid X/Y destination coordinates within simulation bounds.
+        Validates finite numbers within 1.5 km circular operating radius (sqrt(x^2 + y^2) <= 1500.0).
+        Clears previous route and sets state to DESTINATION_SELECTED (or ROUTE_PLANNED if plan_route=True).
+        """
+        with self._lock:
+            # Type and numeric validation
+            try:
+                xf = float(x)
+                yf = float(y)
+            except (ValueError, TypeError):
+                err = f"Invalid destination coordinates ({x}, {y}): values must be numeric."
+                self.add_log("destination", "WARNING", err)
+                return False, err, self.get_destination_auto()
+
+            # Finite check (reject NaN, Inf)
+            if not math.isfinite(xf) or not math.isfinite(yf):
+                err = f"Invalid destination coordinates ({x}, {y}): coordinates must be finite (not NaN or Inf)."
+                self.add_log("destination", "WARNING", err)
+                return False, err, self.get_destination_auto()
+
+            # Radial circular distance validation (Section 1: sqrt(x^2 + y^2) <= 1500.0m)
+            radial_dist = math.hypot(xf, yf)
+            if radial_dist > MAX_DESTINATION_DISTANCE_METERS:
+                err = f"Destination is outside the 1.5 km simulation radius ({radial_dist:.1f}m > {MAX_DESTINATION_DISTANCE_METERS:.0f}m)."
+                self.add_log("destination", "WARNING", err)
+                return False, err, self.get_destination_auto()
+
+            # If robot is navigating, stop active locomotion before replacing destination
+            if self.dest_state.state in ("NAVIGATING", "OBSTACLE_AVOIDANCE"):
+                self.dest_state.current_command = "STOP"
+                self.dest_state.movement_authority = False
+                self.state.last_command = "stop"
+                self.state.current_posture = "stand"
+
+            dest_pos = Position(round(xf, 2), round(yf, 2))
+            dest_name = name or f"Target ({xf:.1f}, {yf:.1f})"
+
+            target_id = dest_id or "CUSTOM"
+            self.dest_state.destination_id = target_id
+            self.dest_state.destination_name = dest_name
+            self.dest_state.destination_position = dest_pos
+            self.dest_state.current_waypoint_index = 0
+
+            # If robot is already at target, reset to origin to allow re-navigation if target != origin
+            if math.hypot(dest_pos.x - self.dest_state.current_position.x, dest_pos.y - self.dest_state.current_position.y) <= self.dest_state.arrival_threshold:
+                if dest_pos.x != 0.0 or dest_pos.y != 0.0:
+                    self.dest_state.current_position = Position(0.0, 0.0)
+
+            if plan_route:
+                route = plan_simple_route(self.dest_state.current_position, dest_pos, target_id)
+                self.dest_state.route_waypoints = route.waypoints
+                self.dest_state.total_distance = route.total_distance
+                self.dest_state.state = "ROUTE_PLANNED"
+                msg = f"Selected destination {dest_name} and planned route ({len(route.waypoints)} waypoints, {route.total_distance}m)."
+            else:
+                self.dest_state.route_waypoints = []
+                self.dest_state.total_distance = 0.0
+                self.dest_state.state = "DESTINATION_SELECTED"
+                msg = f"Selected destination {dest_name}. Plan route to proceed."
+
+            self.add_log("destination", "INFO", msg)
+            return True, msg, self.get_destination_auto()
+
+    def select_destination(self, destination_id: str, plan_route: bool = True) -> Tuple[bool, str, Dict[str, Any]]:
+        """Selects a destination from simulated destinations list or legacy ID."""
+        with self._lock:
+            if destination_id in SIMULATED_DESTINATIONS:
+                dest = SIMULATED_DESTINATIONS[destination_id]
+                return self.set_destination_coordinates(
+                    dest.position.x, dest.position.y, name=dest.name, plan_route=plan_route, dest_id=dest.id
+                )
+            err = f"Unknown destination '{destination_id}'."
+            return False, err, self.get_destination_auto()
+
+    def clear_destination(self) -> Tuple[bool, str, Dict[str, Any]]:
+        """
+        Clears destination, route, and waypoints; halts locomotion; resets to IDLE.
+        """
+        with self._lock:
+            if self.dest_state.state in ("NAVIGATING", "OBSTACLE_AVOIDANCE"):
+                self.state.last_command = "stop"
+                self.state.current_posture = "stand"
+                self.state.last_command_timestamp = time.time()
+
+            self.dest_state.enabled = False
+            self.dest_state.destination_id = None
+            self.dest_state.destination_name = None
+            self.dest_state.destination_position = None
+            self.dest_state.route_waypoints = []
+            self.dest_state.total_distance = 0.0
+            self.dest_state.current_waypoint_index = 0
+            self.dest_state.current_command = "STOP"
+            self.dest_state.movement_authority = False
+            self.dest_state.safety_state = "SAFE" if not self.state.emergency_stop else "BLOCKED"
+            self.dest_state.state = "BLOCKED" if self.state.emergency_stop else "IDLE"
+
+            msg = "Destination cleared. Reset to IDLE."
+            self.add_log("destination", "INFO", msg)
+            return True, msg, self.get_destination_auto()
+
+    def plan_route_for_current(self) -> Tuple[bool, str, Dict[str, Any]]:
+        """Computes / recomputes route to currently selected destination."""
+        with self._lock:
+            if not self.dest_state.destination_position:
+                return False, "No destination selected to plan route for.", self.get_destination_auto()
+
+            route = plan_simple_route(
+                self.dest_state.current_position,
+                self.dest_state.destination_position,
+                self.dest_state.destination_id or "CUSTOM",
+            )
+            self.dest_state.route_waypoints = route.waypoints
+            self.dest_state.total_distance = route.total_distance
+            self.dest_state.current_waypoint_index = 0
+            self.dest_state.state = "ROUTE_PLANNED"
+
+            msg = f"Route planned to '{self.dest_state.destination_name}' ({len(route.waypoints)} waypoints, {route.total_distance}m)."
+            self.add_log("destination", "INFO", msg)
+            return True, msg, self.get_destination_auto()
+
+    def start_destination_navigation(self) -> Tuple[bool, str, Dict[str, Any]]:
+        """Starts active navigation towards destination waypoints."""
+        with self._lock:
+            if self.state.emergency_stop:
+                self.dest_state.state = "BLOCKED"
+                self.dest_state.movement_authority = False
+                return False, "Cannot start navigation: Emergency Stop is engaged.", self.get_destination_auto()
+
+            if not self.dest_state.destination_id or not self.dest_state.route_waypoints:
+                return False, "Cannot start navigation: Please select a destination and plan a route first.", self.get_destination_auto()
+
+            roll = abs(self.state.imu_orientation.get("roll", 0.0))
+            pitch = abs(self.state.imu_orientation.get("pitch", 0.0))
+            if roll > 20.0 or pitch > 20.0:
+                self.dest_state.state = "STOPPED"
+                self.dest_state.movement_authority = False
+                return False, f"Cannot start navigation: Unsafe tilt detected ({roll:.1f}°, {pitch:.1f}°).", self.get_destination_auto()
+
+            # Mode Isolation: Stop Free Auto if enabled
+            if self.state.auto_mode_enabled:
+                self.disable_auto_mode()
+
+            self.dest_state.enabled = True
+            self.dest_state.state = "NAVIGATING"
+            self.dest_state.movement_authority = True
+            self.dest_state.safety_state = "SAFE"
+
+            # Execute first navigation step immediately
+            self._evaluate_navigation_decision()
+            self._step_destination_auto()
+
+            msg = f"Started Destination Navigation toward '{self.dest_state.destination_name}'."
+            self.add_log("destination", "INFO", msg)
+            return True, msg, self.get_destination_auto()
+
+    def stop_destination_navigation(self) -> Tuple[bool, str, Dict[str, Any]]:
+        """Stops active destination navigation."""
+        with self._lock:
+            self.dest_state.state = "STOPPED"
+            self.dest_state.movement_authority = False
+            self.dest_state.current_command = "STOP"
+            self.state.last_command = "stop"
+            self.state.current_posture = "stand"
+            self.state.last_command_timestamp = time.time()
+
+            msg = "Destination Navigation stopped."
+            self.add_log("destination", "INFO", msg)
+            return True, msg, self.get_destination_auto()
+
+    def set_destination_scenario(self, scenario_key: str) -> Tuple[bool, str, Dict[str, Any]]:
+        """Applies scenario specifically for Destination Auto."""
+        with self._lock:
+            self.dest_state.active_scenario = scenario_key
+            success = self.apply_scenario(scenario_key)
+            if not success:
+                return False, f"Unknown scenario '{scenario_key}'", self.get_destination_auto()
+
+            self._step_destination_auto()
+            return True, f"Applied scenario '{scenario_key}' for Destination Auto", self.get_destination_auto()
+
+    def _step_destination_auto(self):
+        """
+        Executes a waypoint navigation decision cycle.
+        Applies existing safety hierarchy:
+        1. Emergency Stop
+        2. Unsafe IMU / tilt
+        3. Person safety stop
+        4. Stairs safety stop
+        5. Invalid / stale sensor data (Rule 9)
+        6. Obstacle avoidance
+        7. Destination navigation
+        8. Normal movement
+        """
+        with self._lock:
+            # 1. Emergency Stop Interlock
+            if self.state.emergency_stop:
+                self.dest_state.state = "BLOCKED"
+                self.dest_state.movement_authority = False
+                self.dest_state.safety_state = "BLOCKED"
+                self.dest_state.current_command = "STOP"
+                self.state.last_command = "stop"
+                self.state.current_posture = "stand"
+                return
+
+            if not self.dest_state.enabled or self.dest_state.state not in ("NAVIGATING", "OBSTACLE_AVOIDANCE"):
+                return
+
+            now = time.time()
+
+            # 2. IMU Stability & Tilt Safety Check
+            roll = abs(self.state.imu_orientation.get("roll", 0.0))
+            pitch = abs(self.state.imu_orientation.get("pitch", 0.0))
+            if roll > 20.0 or pitch > 20.0:
+                self.dest_state.state = "STOPPED"
+                self.dest_state.movement_authority = False
+                self.dest_state.safety_state = "STOPPED"
+                self.dest_state.current_command = "STOP"
+                self.state.last_command = "stop"
+                self.state.current_posture = "stand"
+                self._record_destination_decision_log("STOP", f"Unsafe tilt: roll={roll:.1f}°, pitch={pitch:.1f}°")
+                return
+
+            # Check special destination_arrival scenario
+            if self.dest_state.active_scenario == "destination_arrival" and self.dest_state.destination_position:
+                self.dest_state.current_position.x = self.dest_state.destination_position.x
+                self.dest_state.current_position.y = self.dest_state.destination_position.y
+                self.dest_state.current_waypoint_index = max(0, len(self.dest_state.route_waypoints) - 1)
+                self.dest_state.state = "ARRIVED"
+                self.dest_state.current_command = "STOP"
+                self.dest_state.movement_authority = False
+                self.dest_state.safety_state = "SAFE"
+                self.state.last_command = "stop"
+                self.state.current_posture = "stand"
+                self._record_destination_decision_log("STOP", "Destination arrival reached via simulation scenario.")
+                return
+
+            # 3. Authentic Navigation Decision from NavigationDecisionEngine
+            decision = self.state.last_ai_decision
+            cmd = decision.get("command", "STOP")
+            reason = decision.get("reason", "Safety evaluation")
+            sub_action = decision.get("sub_action")
+
+            # Check Safety Stops (Person, Stairs, Front obstacle <30cm, Sensor failure)
+            if cmd == "STOP":
+                if "obstacle" in reason.lower() or "distance" in reason.lower():
+                    self.dest_state.state = "OBSTACLE_AVOIDANCE"
+                else:
+                    self.dest_state.state = "STOPPED"
+                self.dest_state.movement_authority = False
+                self.dest_state.safety_state = "STOPPED"
+                self.dest_state.current_command = "STOP"
+                self.state.last_command = "stop"
+                self.state.current_posture = "stand"
+                self._record_destination_decision_log("STOP", reason)
+                return
+
+            if cmd == "WAIT":
+                self.dest_state.state = "STOPPED"
+                self.dest_state.movement_authority = False
+                self.dest_state.safety_state = "STOPPED"
+                self.dest_state.current_command = "WAIT"
+                self.state.last_command = "stop"
+                self.state.current_posture = "stand"
+                self._record_destination_decision_log("WAIT", reason)
+                return
+
+            if cmd == "AVOID_OBSTACLE" or cmd in ("TURN_LEFT", "TURN_RIGHT"):
+                self.dest_state.state = "OBSTACLE_AVOIDANCE"
+                self.dest_state.movement_authority = True
+                self.dest_state.safety_state = "SAFE"
+                turn_dir = "TURN_LEFT" if (sub_action == "TURN_LEFT" or cmd == "TURN_LEFT") else "TURN_RIGHT"
+                self.dest_state.current_command = turn_dir
+                self.state.last_command = "left" if turn_dir == "TURN_LEFT" else "right"
+                self.state.current_posture = "walking"
+                self._record_destination_decision_log(turn_dir, f"Obstacle avoidance active: {reason}")
+                return
+
+            # 4. Corridor is clear! Perform Waypoint Navigation
+            if not self.dest_state.route_waypoints:
+                self.dest_state.state = "STOPPED"
+                self.dest_state.current_command = "STOP"
+                self.dest_state.movement_authority = False
+                return
+
+            # Check if destination reached
+            dest_pos = self.dest_state.destination_position
+            if dest_pos:
+                dist_to_dest = math.hypot(dest_pos.x - self.dest_state.current_position.x, dest_pos.y - self.dest_state.current_position.y)
+                if dist_to_dest <= self.dest_state.arrival_threshold:
+                    self.dest_state.state = "ARRIVED"
+                    self.dest_state.current_command = "STOP"
+                    self.dest_state.movement_authority = False
+                    self.dest_state.safety_state = "SAFE"
+                    self.state.last_command = "stop"
+                    self.state.current_posture = "stand"
+                    self._record_destination_decision_log("STOP", f"DESTINATION REACHED! Arrived at {self.dest_state.destination_name} (dist={dist_to_dest:.2f}m).")
+                    return
+
+            # Get current waypoint
+            idx = self.dest_state.current_waypoint_index
+            if idx >= len(self.dest_state.route_waypoints):
+                self.dest_state.state = "ARRIVED"
+                self.dest_state.current_command = "STOP"
+                self.dest_state.movement_authority = False
+                self.state.last_command = "stop"
+                self.state.current_posture = "stand"
+                self._record_destination_decision_log("STOP", "All waypoints reached. Navigation complete.")
+                return
+
+            target_wp = self.dest_state.route_waypoints[idx]
+            d_wp = math.hypot(target_wp.x - self.dest_state.current_position.x, target_wp.y - self.dest_state.current_position.y)
+
+            if d_wp <= self.dest_state.arrival_threshold:
+                self.dest_state.current_waypoint_index += 1
+                if self.dest_state.current_waypoint_index >= len(self.dest_state.route_waypoints):
+                    self.dest_state.state = "ARRIVED"
+                    self.dest_state.current_command = "STOP"
+                    self.dest_state.movement_authority = False
+                    self.state.last_command = "stop"
+                    self.state.current_posture = "stand"
+                    self._record_destination_decision_log("STOP", f"DESTINATION REACHED! Arrived at {self.dest_state.destination_name}.")
+                    return
+                target_wp = self.dest_state.route_waypoints[self.dest_state.current_waypoint_index]
+                d_wp = math.hypot(target_wp.x - self.dest_state.current_position.x, target_wp.y - self.dest_state.current_position.y)
+
+            # Move toward target waypoint
+            self.dest_state.state = "NAVIGATING"
+            self.dest_state.movement_authority = True
+            self.dest_state.safety_state = "SAFE"
+
+            dx = target_wp.x - self.dest_state.current_position.x
+            dy = target_wp.y - self.dest_state.current_position.y
+            target_angle = math.degrees(math.atan2(dy, dx))
+            angle_diff = (target_angle - self.dest_state.heading + 180) % 360 - 180
+
+            if abs(angle_diff) > 25.0:
+                if angle_diff > 0:
+                    self.dest_state.current_command = "TURN_LEFT"
+                    self.dest_state.heading = round((self.dest_state.heading + 15.0) % 360, 1)
+                    self.state.last_command = "left"
+                else:
+                    self.dest_state.current_command = "TURN_RIGHT"
+                    self.dest_state.heading = round((self.dest_state.heading - 15.0) % 360, 1)
+                    self.state.last_command = "right"
+                self.state.current_posture = "walking"
+                self.state.last_command_timestamp = now
+                self._record_destination_decision_log(self.dest_state.current_command, f"Aligning heading toward waypoint {idx+1} ({target_wp.x}, {target_wp.y})")
+            else:
+                step = min(0.5, d_wp)
+                rad = math.radians(target_angle)
+                self.dest_state.current_position.x = round(self.dest_state.current_position.x + math.cos(rad) * step, 2)
+                self.dest_state.current_position.y = round(self.dest_state.current_position.y + math.sin(rad) * step, 2)
+                self.dest_state.current_command = "FORWARD"
+                self.state.last_command = "forward"
+                self.state.current_posture = "walking"
+                self.state.last_command_timestamp = now
+                self._record_destination_decision_log("FORWARD", f"Advancing toward waypoint {idx+1} ({target_wp.x}, {target_wp.y}) - remaining: {d_wp:.2f}m")
+
+    def _record_destination_decision_log(self, command: str, reason: str):
+        """Records Destination Auto decisions into circular buffer."""
+        now = time.time()
+        key = (command, self.dest_state.state, self.dest_state.active_scenario, self.dest_state.current_waypoint_index)
+        if key == self._last_logged_dest_decision and now - self._last_logged_dest_time < 3.0:
+            return
+
+        self._last_logged_dest_decision = key
+        self._last_logged_dest_time = now
+
+        level = "INFO"
+        if command in ("STOP", "WAIT") or self.dest_state.state in ("STOPPED", "BLOCKED"):
+            level = "WARNING"
+
+        dist_rem = 0.0
+        if self.dest_state.destination_position:
+            dist_rem = round(math.hypot(
+                self.dest_state.destination_position.x - self.dest_state.current_position.x,
+                self.dest_state.destination_position.y - self.dest_state.current_position.y,
+            ), 2)
+
+        cur_wp = None
+        if self.dest_state.route_waypoints and self.dest_state.current_waypoint_index < len(self.dest_state.route_waypoints):
+            wp = self.dest_state.route_waypoints[self.dest_state.current_waypoint_index]
+            cur_wp = {"x": wp.x, "y": wp.y, "sequence": wp.sequence}
+
+        msg = f"DESTINATION: {command} | State: {self.dest_state.state} | Reason: {reason}"
+        self.add_log(
+            category="destination",
+            level=level,
+            message=msg,
+            metadata={
+                "source": "DESTINATION",
+                "mode": "DESTINATION_AUTO",
+                "destination": self.dest_state.destination_name or self.dest_state.destination_id or "NONE",
+                "current_position": {
+                    "x": self.dest_state.current_position.x,
+                    "y": self.dest_state.current_position.y,
+                },
+                "current_waypoint": cur_wp,
+                "command": command,
+                "reason": reason,
+                "distance_remaining": dist_rem,
+                "simulated": True,
+            },
+        )

@@ -24,6 +24,63 @@ export interface AutoModeStatus {
   timestamp?: number;
 }
 
+export type DestinationAutoState =
+  | 'IDLE'
+  | 'DESTINATION_SELECTED'
+  | 'ROUTE_PLANNED'
+  | 'NAVIGATING'
+  | 'OBSTACLE_AVOIDANCE'
+  | 'ARRIVED'
+  | 'STOPPED'
+  | 'BLOCKED';
+
+export interface Position2D {
+  x: number;
+  y: number;
+}
+
+export interface SimulatedDestination {
+  id: string;
+  name: string;
+  position: Position2D;
+  description?: string;
+}
+
+export interface WaypointItem {
+  x: number;
+  y: number;
+  sequence: number;
+}
+
+export interface RoutePlan {
+  destination_id: string;
+  waypoints: WaypointItem[];
+  total_distance: number;
+}
+
+export interface DestinationAutoStatus {
+  enabled: boolean;
+  state: DestinationAutoState;
+  destination: SimulatedDestination | null;
+  current_position: Position2D;
+  heading: number;
+  route: RoutePlan | null;
+  current_waypoint: WaypointItem | null;
+  current_waypoint_index: number;
+  total_waypoints: number;
+  distance_remaining: number;
+  route_progress: number;
+  arrival_threshold: number;
+  current_command: string;
+  safety_state: 'SAFE' | 'STOPPED' | 'BLOCKED';
+  movement_authority: boolean;
+  mode: string;
+  hardware_active: boolean;
+  simulated: boolean;
+  active_scenario: string;
+  timestamp?: number;
+}
+
 export interface RobotStatus {
   connected: boolean;
   mode: string;
@@ -38,6 +95,7 @@ export interface RobotStatus {
   model_status: string;
   battery: BatteryInfo;
   auto_mode?: AutoModeStatus;
+  destination_auto?: DestinationAutoStatus;
   simulated: boolean;
   label: string;
   timestamp: number;
@@ -105,7 +163,7 @@ export interface LogEntry {
   id: number;
   timestamp: number;
   time_str: string;
-  category: 'command' | 'safety' | 'scenario' | 'timeout' | 'system' | 'auto';
+  category: 'command' | 'safety' | 'scenario' | 'timeout' | 'system' | 'auto' | 'destination';
   level: 'INFO' | 'WARNING' | 'ERROR' | 'CRITICAL' | 'NOTICE';
   message: string;
   simulated: boolean;

@@ -122,6 +122,7 @@ def _background_telemetry_worker():
                 socketio.emit("status_update", status)
                 socketio.emit("navigation_update", navigation)
                 socketio.emit("auto_mode_update", auto_mode)
+                socketio.emit("destination_auto_update", simulator.get_destination_auto())
         except Exception as e:
             logger.debug(f"Telemetry broadcast tick: {e}")
 
@@ -216,10 +217,12 @@ def post_emergency_stop():
     msg = simulator.trigger_emergency_stop()
     updated_status = simulator.get_status()
     auto_status = simulator.get_auto_mode()
+    dest_status = simulator.get_destination_auto()
 
     socketio.emit("emergency_stop_triggered", {"message": msg, "timestamp": time.time()})
     socketio.emit("status_update", updated_status)
     socketio.emit("auto_mode_update", auto_status)
+    socketio.emit("destination_auto_update", dest_status)
 
     return jsonify({
         "status": "ok",
@@ -227,6 +230,7 @@ def post_emergency_stop():
         "message": msg,
         "mode": "simulation",
         "auto_mode": auto_status,
+        "destination_auto": dest_status,
     })
 
 
@@ -236,9 +240,11 @@ def post_reset_emergency_stop():
     msg = simulator.reset_emergency_stop()
     updated_status = simulator.get_status()
     auto_status = simulator.get_auto_mode()
+    dest_status = simulator.get_destination_auto()
 
     socketio.emit("status_update", updated_status)
     socketio.emit("auto_mode_update", auto_status)
+    socketio.emit("destination_auto_update", dest_status)
 
     return jsonify({
         "status": "ok",
@@ -246,6 +252,7 @@ def post_reset_emergency_stop():
         "message": msg,
         "mode": "simulation",
         "auto_mode": auto_status,
+        "destination_auto": dest_status,
     })
 
 
@@ -271,21 +278,24 @@ def post_simulation_scenario():
 
     # Broadcast updates immediately
     auto_status = simulator.get_auto_mode()
+    dest_status = simulator.get_destination_auto()
     socketio.emit("telemetry_update", simulator.get_telemetry())
     socketio.emit("navigation_update", simulator.get_navigation())
     socketio.emit("status_update", simulator.get_status())
     socketio.emit("auto_mode_update", auto_status)
+    socketio.emit("destination_auto_update", dest_status)
 
     return jsonify({
         "status": "ok",
         "active_scenario": scen,
         "scenario_info": simulator.SCENARIOS.get(scen),
         "auto_mode": auto_status,
+        "destination_auto": dest_status,
     })
 
 
 # ---------------------------------------------------------------------------
-# Auto Mode REST API Endpoints
+# Auto Mode REST API Endpoints (Free Auto)
 # ---------------------------------------------------------------------------
 
 @app.route("/api/auto-mode", methods=["GET"])
@@ -307,6 +317,7 @@ def post_auto_mode_enable():
         }), 400
 
     socketio.emit("auto_mode_update", auto_status)
+    socketio.emit("destination_auto_update", simulator.get_destination_auto())
     socketio.emit("status_update", simulator.get_status())
     socketio.emit("navigation_update", simulator.get_navigation())
 
@@ -324,6 +335,7 @@ def post_auto_mode_disable():
     success, msg, auto_status = simulator.disable_auto_mode()
 
     socketio.emit("auto_mode_update", auto_status)
+    socketio.emit("destination_auto_update", simulator.get_destination_auto())
     socketio.emit("status_update", simulator.get_status())
 
     return jsonify({
@@ -356,7 +368,9 @@ def post_auto_mode_scenario():
         }), 400
 
     auto_status = simulator.get_auto_mode()
+    dest_status = simulator.get_destination_auto()
     socketio.emit("auto_mode_update", auto_status)
+    socketio.emit("destination_auto_update", dest_status)
     socketio.emit("telemetry_update", simulator.get_telemetry())
     socketio.emit("navigation_update", simulator.get_navigation())
     socketio.emit("status_update", simulator.get_status())
@@ -366,6 +380,213 @@ def post_auto_mode_scenario():
         "active_scenario": scen,
         "scenario_info": simulator.SCENARIOS.get(scen),
         **auto_status,
+    })
+
+
+# ---------------------------------------------------------------------------
+# Destination Auto Mode REST API Endpoints
+# ---------------------------------------------------------------------------
+
+@app.route("/api/destinations", methods=["GET"])
+def get_destinations():
+    """Returns list of available simulated destinations."""
+    return jsonify({"destinations": simulator.get_destinations()})
+
+
+@app.route("/api/destination-auto", methods=["GET"])
+def get_destination_auto():
+    """Returns current Destination Auto state machine, route, and position."""
+    return jsonify(simulator.get_destination_auto())
+
+
+@app.route("/api/destination-auto/enable", methods=["POST"])
+def post_destination_auto_enable():
+    """Enables Destination Auto Mode (stops Free Auto if running)."""
+    success, msg, dest_status = simulator.enable_destination_auto()
+    if not success:
+        return jsonify({
+            "status": "rejected",
+            "reason": msg,
+            "mode": "simulation",
+            **dest_status,
+        }), 400
+
+    socketio.emit("destination_auto_update", dest_status)
+    socketio.emit("auto_mode_update", simulator.get_auto_mode())
+    socketio.emit("status_update", simulator.get_status())
+
+    return jsonify({
+        "status": "ok",
+        "message": msg,
+        "mode": "simulation",
+        **dest_status,
+    })
+
+
+@app.route("/api/destination-auto/disable", methods=["POST"])
+def post_destination_auto_disable():
+    """Disables Destination Auto Mode and commands immediate STOP."""
+    success, msg, dest_status = simulator.disable_destination_auto()
+
+    socketio.emit("destination_auto_update", dest_status)
+    socketio.emit("status_update", simulator.get_status())
+
+    return jsonify({
+        "status": "ok",
+        "message": msg,
+        "mode": "simulation",
+        **dest_status,
+    })
+
+
+@app.route("/api/destination-auto/destination", methods=["POST"])
+def post_destination_auto_destination():
+    """
+    Selects a target destination by coordinates or legacy destination_id.
+    Request body:
+        Coordinates: {"x": 8.4, "y": 6.2, "name": "Target A", "plan_route": false}
+        Legacy ID:   {"destination_id": "KITCHEN", "plan_route": true}
+    """
+    data = request.get_json(silent=True) or {}
+
+    if "x" in data and "y" in data:
+        name = data.get("name")
+        plan_route = bool(data.get("plan_route", False))
+        success, msg, dest_status = simulator.set_destination_coordinates(
+            data["x"], data["y"], name=name, plan_route=plan_route
+        )
+    elif "destination_id" in data:
+        dest_id = data.get("destination_id")
+        if not dest_id or not isinstance(dest_id, str):
+            return jsonify({"error": "Missing or invalid 'destination_id' string"}), 400
+        plan_route = bool(data.get("plan_route", True))
+        success, msg, dest_status = simulator.select_destination(dest_id, plan_route=plan_route)
+    else:
+        return jsonify({"error": "Request must contain either ('x', 'y') coordinates or 'destination_id'"}), 400
+
+    if not success:
+        return jsonify({"error": msg, **dest_status}), 400
+
+    socketio.emit("destination_auto_update", dest_status)
+    socketio.emit("status_update", simulator.get_status())
+
+    return jsonify({
+        "status": "ok",
+        "message": msg,
+        "mode": "simulation",
+        **dest_status,
+    })
+
+
+@app.route("/api/destination-auto/clear", methods=["POST"])
+def post_destination_auto_clear():
+    """Clears current destination, planned route, and resets state to IDLE."""
+    success, msg, dest_status = simulator.clear_destination()
+    socketio.emit("destination_auto_update", dest_status)
+    socketio.emit("status_update", simulator.get_status())
+
+    return jsonify({
+        "status": "ok" if success else "rejected",
+        "message": msg,
+        "mode": "simulation",
+        **dest_status,
+    })
+
+
+@app.route("/api/destination-auto/route", methods=["GET"])
+def get_destination_auto_route():
+    """Returns planned route for currently selected destination or computes it."""
+    dest_status = simulator.get_destination_auto()
+    route = dest_status.get("route")
+    if not route:
+        success, msg, updated = simulator.plan_route_for_current()
+        if not success:
+            return jsonify({"error": msg, "route": None}), 400
+        dest_status = updated
+        socketio.emit("destination_auto_update", dest_status)
+
+    return jsonify({
+        "status": "ok",
+        "route": dest_status.get("route"),
+        "destination": dest_status.get("destination"),
+        "current_position": dest_status.get("current_position"),
+        "distance_remaining": dest_status.get("distance_remaining"),
+        "total_distance": dest_status.get("route", {}).get("total_distance") if dest_status.get("route") else 0.0,
+        "mode": "simulation",
+    })
+
+
+@app.route("/api/destination-auto/start", methods=["POST"])
+def post_destination_auto_start():
+    """Starts active destination navigation toward waypoints."""
+    success, msg, dest_status = simulator.start_destination_navigation()
+    if not success:
+        return jsonify({
+            "status": "rejected",
+            "reason": msg,
+            "mode": "simulation",
+            **dest_status,
+        }), 400
+
+    socketio.emit("destination_auto_update", dest_status)
+    socketio.emit("auto_mode_update", simulator.get_auto_mode())
+    socketio.emit("status_update", simulator.get_status())
+    socketio.emit("navigation_update", simulator.get_navigation())
+
+    return jsonify({
+        "status": "ok",
+        "message": msg,
+        "mode": "simulation",
+        **dest_status,
+    })
+
+
+@app.route("/api/destination-auto/stop", methods=["POST"])
+def post_destination_auto_stop():
+    """Stops active destination navigation."""
+    success, msg, dest_status = simulator.stop_destination_navigation()
+
+    socketio.emit("destination_auto_update", dest_status)
+    socketio.emit("status_update", simulator.get_status())
+
+    return jsonify({
+        "status": "ok",
+        "message": msg,
+        "mode": "simulation",
+        **dest_status,
+    })
+
+
+@app.route("/api/destination-auto/scenario", methods=["POST"])
+def post_destination_auto_scenario():
+    """
+    Selects active simulation scenario specifically for Destination Auto verification.
+    Request body: {"scenario": "destination_obstacle_front"}
+    """
+    data = request.get_json(silent=True) or {}
+    scen = data.get("scenario")
+    if not scen or not isinstance(scen, str):
+        return jsonify({"error": "Missing 'scenario' key in request"}), 400
+
+    success, msg, dest_status = simulator.set_destination_scenario(scen)
+    if not success:
+        return jsonify({
+            "error": msg,
+            "available": [k for k in simulator.SCENARIOS.keys() if k.startswith("destination_")],
+        }), 400
+
+    socketio.emit("destination_auto_update", dest_status)
+    socketio.emit("auto_mode_update", simulator.get_auto_mode())
+    socketio.emit("telemetry_update", simulator.get_telemetry())
+    socketio.emit("navigation_update", simulator.get_navigation())
+    socketio.emit("status_update", simulator.get_status())
+
+    return jsonify({
+        "status": "ok",
+        "message": msg,
+        "active_scenario": scen,
+        "mode": "simulation",
+        **dest_status,
     })
 
 
@@ -415,6 +636,7 @@ def handle_connect():
     emit("telemetry_update", simulator.get_telemetry())
     emit("navigation_update", simulator.get_navigation())
     emit("auto_mode_update", simulator.get_auto_mode())
+    emit("destination_auto_update", simulator.get_destination_auto())
 
 
 @socketio.on("disconnect")
