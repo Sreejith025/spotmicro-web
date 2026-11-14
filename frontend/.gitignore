@@ -1,43 +1,66 @@
-# Logs
-logs
+# Logs & diagnostic reports
+logs/
 *.log
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
-
-# Diagnostic reports
 report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 
-# Dependencies
+# Dependencies & build outputs
 node_modules/
 dist/
 dist-ssr/
-*.local
+build/
+out/
+.pnp
+.pnp.js
 
 # Environment variables & secrets
 .env
 .env.*
 .env*.local
 !.env.example
+!**/.env.example
 *.key
 *.pem
+*.cert
+*.crt
+*.pfx
+*.p12
+*.secret
+secrets/
 
-# Editor directories and files
-.vscode/
-!.vscode/extensions.json
-.idea/
-.DS_Store
-*.suo
-*.ntvs*
-*.njsproj
-*.sln
-*.sw?
-
-# TypeScript & Vite cache
+# TypeScript, linter & Vite cache
 *.tsbuildinfo
 tsconfig.tsbuildinfo
 .vite/
 vite.config.ts.timestamp-*
 vite.config.js.timestamp-*
+.eslintcache
+
+# OS & Editor files
+.vscode/
+!.vscode/extensions.json
+.idea/
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+ehthumbs_vista.db
+desktop.ini
+*.stackdump
+$RECYCLE.BIN/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+*~
+*.tmp
+*.bak
