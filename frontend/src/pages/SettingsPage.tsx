@@ -16,7 +16,8 @@ import { ConfigData, RobotStatus } from '../types';
 import { Card } from '../components/common/Card';
 import { Badge } from '../components/common/Badge';
 import { SimulatedBanner } from '../components/common/SimulatedBanner';
-import { setSimulationScenario } from '../services/api';
+import { getOperatorToken, setOperatorToken, setSimulationScenario } from '../services/api';
+import { socketService } from '../services/socket';
 
 interface SettingsPageProps {
   status: RobotStatus | null;
@@ -32,6 +33,26 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [activeScenario, setActiveScenario] = useState<string>(status?.active_scenario ?? 'nominal');
   const [applyingScenario, setApplyingScenario] = useState(false);
   const [scenarioSuccess, setScenarioSuccess] = useState<string | null>(null);
+  const [tokenInput, setTokenInput] = useState<string>(getOperatorToken());
+  const [tokenSaved, setTokenSaved] = useState<boolean>(false);
+
+  const handleSaveToken = (e: React.FormEvent) => {
+    e.preventDefault();
+    setOperatorToken(tokenInput);
+    socketService.updateAuth(tokenInput);
+    setTokenSaved(true);
+    setTimeout(() => setTokenSaved(false), 3000);
+    onRefreshAll();
+  };
+
+  const handleClearToken = () => {
+    setTokenInput('');
+    setOperatorToken('');
+    socketService.updateAuth('');
+    setTokenSaved(true);
+    setTimeout(() => setTokenSaved(false), 3000);
+    onRefreshAll();
+  };
 
   const handleSelectScenario = async (scenKey: string) => {
     setApplyingScenario(true);
@@ -60,6 +81,55 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   return (
     <div className="space-y-6">
       <SimulatedBanner />
+
+      {/* Operator Authentication (Security Stage 1) */}
+      <Card
+        title="Operator Authentication (Security Stage 1)"
+        subtitle="Manage Bearer token for commanding robot operations and WebSocket telemetry"
+        action={
+          <Badge variant={getOperatorToken() ? "teal" : "slate"} className="text-[10px]">
+            {getOperatorToken() ? "TOKEN CONFIGURED" : "UNAUTHENTICATED"}
+          </Badge>
+        }
+      >
+        <form onSubmit={handleSaveToken} className="space-y-3 font-mono">
+          <p className="text-xs text-slate-500">
+            State-changing robot endpoints (movement commands, emergency stop, autonomous modes) require an
+            operator Bearer token. Enter the token matching the backend <code className="text-fiery-teal">OPERATOR_API_TOKEN</code>:
+          </p>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="password"
+              value={tokenInput}
+              onChange={(e) => setTokenInput(e.target.value)}
+              placeholder="Paste OPERATOR_API_TOKEN here..."
+              className="flex-1 px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:outline-hidden focus:ring-1 focus:ring-fiery-teal focus:border-fiery-teal"
+            />
+            <div className="flex gap-2">
+              <button
+                type="submit"
+                className="px-4 py-2 bg-fiery-teal text-white rounded-lg text-xs font-semibold hover:bg-fiery-teal-600 transition-colors shadow-2xs cursor-pointer"
+              >
+                Save Token
+              </button>
+              {tokenInput && (
+                <button
+                  type="button"
+                  onClick={handleClearToken}
+                  className="px-3 py-2 bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold hover:bg-slate-300 transition-colors cursor-pointer"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          </div>
+          {tokenSaved && (
+            <p className="text-xs text-fiery-teal font-semibold flex items-center gap-1">
+              <CheckCircle className="w-3.5 h-3.5" /> Authentication token updated.
+            </p>
+          )}
+        </form>
+      </Card>
 
       {/* Interactive Scenario Injector */}
       <Card

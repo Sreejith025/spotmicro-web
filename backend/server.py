@@ -35,6 +35,7 @@ for p in (str(MONOREPO_ROOT), str(REPO_ROOT), str(BACKEND_DIR)):
 from flask import Flask, jsonify, request
 from flask_cors import CORS
 from flask_socketio import SocketIO, emit
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 try:
     from web.backend.simulation import SpotMicroSimulator
@@ -43,6 +44,47 @@ except ImportError:
         from backend.simulation import SpotMicroSimulator
     except ImportError:
         from simulation import SpotMicroSimulator
+
+try:
+    from web.backend.security import (
+        apply_security_headers,
+        authenticate_socket_connection,
+        get_secret_key,
+        rate_limit,
+        rate_limiter,
+        register_security_error_handlers,
+        require_operator_token,
+        resolve_cors_origins,
+        validate_command_parameters,
+        validate_logs_limit,
+    )
+except ImportError:
+    try:
+        from backend.security import (
+            apply_security_headers,
+            authenticate_socket_connection,
+            get_secret_key,
+            rate_limit,
+            rate_limiter,
+            register_security_error_handlers,
+            require_operator_token,
+            resolve_cors_origins,
+            validate_command_parameters,
+            validate_logs_limit,
+        )
+    except ImportError:
+        from security import (
+            apply_security_headers,
+            authenticate_socket_connection,
+            get_secret_key,
+            rate_limit,
+            rate_limiter,
+            register_security_error_handlers,
+            require_operator_token,
+            resolve_cors_origins,
+            validate_command_parameters,
+            validate_logs_limit,
+        )
 
 # Configure structured logging
 logging.basicConfig(
@@ -54,42 +96,23 @@ logger = logging.getLogger("SpotMicroBackend")
 
 # Initialize Flask app
 app = Flask(__name__)
-app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "spotmicro-dev-sim-key-9281")
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1)
+app.config["SECRET_KEY"] = get_secret_key()
 
-
-def get_cors_origins() -> list[str] | str:
-    """
-    Resolves CORS origins from CORS_ALLOWED_ORIGINS environment variable.
-    Supports comma-separated origins, wildcard '*', or falls back to local dev origins.
-    """
-    env_origins = os.environ.get("CORS_ALLOWED_ORIGINS", "").strip()
-    default_dev_origins = [
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-    ]
-    if not env_origins:
-        if os.environ.get("RENDER"):
-            # If on Render and not specified, allow all origins
-            return "*"
-        return default_dev_origins
-
-    if env_origins == "*":
-        return "*"
-
-    parsed = [orig.strip() for orig in env_origins.split(",") if orig.strip()]
-    return list(dict.fromkeys(default_dev_origins + parsed))
-
-
-cors_origins = get_cors_origins()
+cors_origins = resolve_cors_origins()
 
 # Configure CORS
 CORS(
     app,
     resources={r"/api/*": {"origins": cors_origins}},
-    supports_credentials=(cors_origins != "*"),
+    supports_credentials=True,
 )
+
+# Apply standard security headers to all responses
+app.after_request(apply_security_headers)
+
+# Register standard JSON security error handlers (no stack traces)
+register_security_error_handlers(app)
 
 # Initialize Flask-SocketIO with threading mode
 socketio = SocketIO(
@@ -170,6 +193,8 @@ def get_navigation():
 
 
 @app.route("/api/commands", methods=["POST"])
+@require_operator_token
+@rate_limit("commands", max_requests=5, window_seconds=1.0)
 def post_command():
     """
     Receives manual movement or posture command.
@@ -183,8 +208,11 @@ def post_command():
     if not cmd or not isinstance(cmd, str):
         return jsonify({"error": "Missing or invalid 'command' string in request"}), 400
 
-    duration = float(data.get("duration", 1.0))
-    speed = float(data.get("speed", 1.0))
+    valid, duration, speed, err_msg = validate_command_parameters(
+        data.get("duration", 1.0), data.get("speed", 1.0)
+    )
+    if not valid:
+        return jsonify({"error": err_msg}), 400
 
     success, msg = simulator.execute_command(command=cmd, duration_s=duration, speed=speed)
 
@@ -212,6 +240,7 @@ def post_command():
 
 
 @app.route("/api/emergency-stop", methods=["POST"])
+@require_operator_token
 def post_emergency_stop():
     """Immediately triggers Emergency Stop, halting simulated motion."""
     msg = simulator.trigger_emergency_stop()
@@ -235,6 +264,8 @@ def post_emergency_stop():
 
 
 @app.route("/api/reset-emergency-stop", methods=["POST"])
+@require_operator_token
+@rate_limit("reset_estop", max_requests=1, window_seconds=3.0)
 def post_reset_emergency_stop():
     """Clears the Emergency Stop lock."""
     msg = simulator.reset_emergency_stop()
@@ -257,6 +288,7 @@ def post_reset_emergency_stop():
 
 
 @app.route("/api/simulation/scenario", methods=["POST"])
+@require_operator_token
 def post_simulation_scenario():
     """
     Selects active simulation scenario for interactive testing.
@@ -305,6 +337,8 @@ def get_auto_mode():
 
 
 @app.route("/api/auto-mode/enable", methods=["POST"])
+@require_operator_token
+@rate_limit("auto_mode", max_requests=5, window_seconds=5.0)
 def post_auto_mode_enable():
     """Enables autonomous mode if Emergency Stop is disengaged and system is safe."""
     success, msg, auto_status = simulator.enable_auto_mode()
@@ -330,6 +364,7 @@ def post_auto_mode_enable():
 
 
 @app.route("/api/auto-mode/disable", methods=["POST"])
+@require_operator_token
 def post_auto_mode_disable():
     """Disables autonomous mode and commands immediate STOP."""
     success, msg, auto_status = simulator.disable_auto_mode()
@@ -347,6 +382,7 @@ def post_auto_mode_disable():
 
 
 @app.route("/api/auto-mode/scenario", methods=["POST"])
+@require_operator_token
 def post_auto_mode_scenario():
     """
     Selects active simulation scenario specifically for Auto Mode verification.
@@ -400,6 +436,8 @@ def get_destination_auto():
 
 
 @app.route("/api/destination-auto/enable", methods=["POST"])
+@require_operator_token
+@rate_limit("destination_auto", max_requests=5, window_seconds=5.0)
 def post_destination_auto_enable():
     """Enables Destination Auto Mode (stops Free Auto if running)."""
     success, msg, dest_status = simulator.enable_destination_auto()
@@ -424,6 +462,7 @@ def post_destination_auto_enable():
 
 
 @app.route("/api/destination-auto/disable", methods=["POST"])
+@require_operator_token
 def post_destination_auto_disable():
     """Disables Destination Auto Mode and commands immediate STOP."""
     success, msg, dest_status = simulator.disable_destination_auto()
@@ -440,6 +479,8 @@ def post_destination_auto_disable():
 
 
 @app.route("/api/destination-auto/destination", methods=["POST"])
+@require_operator_token
+@rate_limit("destination", max_requests=5, window_seconds=5.0)
 def post_destination_auto_destination():
     """
     Selects a target destination by coordinates or legacy destination_id.
@@ -479,6 +520,7 @@ def post_destination_auto_destination():
 
 
 @app.route("/api/destination-auto/clear", methods=["POST"])
+@require_operator_token
 def post_destination_auto_clear():
     """Clears current destination, planned route, and resets state to IDLE."""
     success, msg, dest_status = simulator.clear_destination()
@@ -517,6 +559,7 @@ def get_destination_auto_route():
 
 
 @app.route("/api/destination-auto/start", methods=["POST"])
+@require_operator_token
 def post_destination_auto_start():
     """Starts active destination navigation toward waypoints."""
     success, msg, dest_status = simulator.start_destination_navigation()
@@ -542,6 +585,7 @@ def post_destination_auto_start():
 
 
 @app.route("/api/destination-auto/stop", methods=["POST"])
+@require_operator_token
 def post_destination_auto_stop():
     """Stops active destination navigation."""
     success, msg, dest_status = simulator.stop_destination_navigation()
@@ -558,6 +602,7 @@ def post_destination_auto_stop():
 
 
 @app.route("/api/destination-auto/scenario", methods=["POST"])
+@require_operator_token
 def post_destination_auto_scenario():
     """
     Selects active simulation scenario specifically for Destination Auto verification.
@@ -617,7 +662,9 @@ def get_config():
 @app.route("/api/logs", methods=["GET"])
 def get_logs():
     """Returns recent log entries."""
-    limit = request.args.get("limit", default=50, type=int)
+    valid, limit, err = validate_logs_limit(request.args.get("limit"))
+    if not valid:
+        return jsonify({"error": err}), 400
     return jsonify({
         "logs": simulator.get_logs(limit=limit),
         "total": len(simulator.logs),
@@ -629,8 +676,12 @@ def get_logs():
 # ---------------------------------------------------------------------------
 
 @socketio.on("connect")
-def handle_connect():
-    """Sends current full telemetry snapshot upon client connection."""
+def handle_connect(auth=None):
+    """Sends current full telemetry snapshot upon client connection if authenticated."""
+    if not authenticate_socket_connection(auth):
+        logger.warning("Rejected unauthenticated WebSocket connection attempt.")
+        from flask_socketio import ConnectionRefusedError
+        raise ConnectionRefusedError("Authentication required")
     logger.info("WebSocket client connected.")
     emit("status_update", simulator.get_status())
     emit("telemetry_update", simulator.get_telemetry())

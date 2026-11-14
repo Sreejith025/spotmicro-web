@@ -14,6 +14,33 @@ import {
 const rawBase = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
 const API_BASE = rawBase ? (rawBase.endsWith('/api') ? rawBase : `${rawBase}/api`) : '/api';
 
+// Operator API Token Management (stored in sessionStorage/localStorage, never in VITE_* or code)
+let operatorToken: string = (typeof window !== 'undefined' && (window.localStorage.getItem('spotmicro_operator_token') || window.sessionStorage.getItem('spotmicro_operator_token'))) || '';
+
+export function setOperatorToken(token: string) {
+  operatorToken = (token || '').trim();
+  if (typeof window !== 'undefined') {
+    if (operatorToken) {
+      window.localStorage.setItem('spotmicro_operator_token', operatorToken);
+    } else {
+      window.localStorage.removeItem('spotmicro_operator_token');
+      window.sessionStorage.removeItem('spotmicro_operator_token');
+    }
+  }
+}
+
+export function getOperatorToken(): string {
+  return operatorToken;
+}
+
+export function getAuthHeaders(customHeaders: Record<string, string> = {}): Record<string, string> {
+  const headers: Record<string, string> = { ...customHeaders };
+  if (operatorToken) {
+    headers['Authorization'] = `Bearer ${operatorToken}`;
+  }
+  return headers;
+}
+
 export async function fetchHealth(): Promise<{ status: string; mode: string }> {
   const res = await fetch(`${API_BASE}/health`);
   if (!res.ok) throw new Error('Health check failed');
@@ -53,7 +80,7 @@ export async function fetchLogs(limit = 50): Promise<{ logs: LogEntry[]; total: 
 export async function sendCommand(command: string, duration = 1.0, speed = 1.0): Promise<{ status: string; message: string }> {
   const res = await fetch(`${API_BASE}/commands`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ command, duration, speed }),
   });
   const data = await res.json();
@@ -62,14 +89,20 @@ export async function sendCommand(command: string, duration = 1.0, speed = 1.0):
 }
 
 export async function triggerEmergencyStop(): Promise<{ status: string; message: string }> {
-  const res = await fetch(`${API_BASE}/emergency-stop`, { method: 'POST' });
+  const res = await fetch(`${API_BASE}/emergency-stop`, {
+    method: 'POST',
+    headers: getAuthHeaders(),
+  });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Emergency stop failed');
   return data;
 }
 
 export async function resetEmergencyStop(): Promise<{ status: string; message: string }> {
-  const res = await fetch(`${API_BASE}/reset-emergency-stop`, { method: 'POST' });
+  const res = await fetch(`${API_BASE}/reset-emergency-stop`, {
+    method: 'POST',
+    headers: getAuthHeaders(),
+  });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Reset emergency stop failed');
   return data;
@@ -78,7 +111,7 @@ export async function resetEmergencyStop(): Promise<{ status: string; message: s
 export async function setSimulationScenario(scenario: string): Promise<{ status: string }> {
   const res = await fetch(`${API_BASE}/simulation/scenario`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ scenario }),
   });
   const data = await res.json();
@@ -95,7 +128,7 @@ export async function fetchAutoMode(): Promise<AutoModeStatus> {
 export async function enableAutoMode(): Promise<AutoModeStatus & { message: string }> {
   const res = await fetch(`${API_BASE}/auto-mode/enable`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.reason || data.error || 'Failed to enable auto mode');
@@ -105,7 +138,7 @@ export async function enableAutoMode(): Promise<AutoModeStatus & { message: stri
 export async function disableAutoMode(): Promise<AutoModeStatus & { message: string }> {
   const res = await fetch(`${API_BASE}/auto-mode/disable`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.reason || data.error || 'Failed to disable auto mode');
@@ -115,7 +148,7 @@ export async function disableAutoMode(): Promise<AutoModeStatus & { message: str
 export async function setAutoModeScenario(scenario: string): Promise<{ status: string; active_scenario: string }> {
   const res = await fetch(`${API_BASE}/auto-mode/scenario`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ scenario }),
   });
   const data = await res.json();
@@ -138,7 +171,7 @@ export async function fetchDestinationAuto(): Promise<DestinationAutoStatus> {
 export async function enableDestinationAuto(): Promise<DestinationAutoStatus & { message: string }> {
   const res = await fetch(`${API_BASE}/destination-auto/enable`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.reason || data.error || 'Failed to enable destination auto');
@@ -148,7 +181,7 @@ export async function enableDestinationAuto(): Promise<DestinationAutoStatus & {
 export async function disableDestinationAuto(): Promise<DestinationAutoStatus & { message: string }> {
   const res = await fetch(`${API_BASE}/destination-auto/disable`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.reason || data.error || 'Failed to disable destination auto');
@@ -158,7 +191,7 @@ export async function disableDestinationAuto(): Promise<DestinationAutoStatus & 
 export async function selectDestination(destination_id: string, plan_route = true): Promise<DestinationAutoStatus & { message: string }> {
   const res = await fetch(`${API_BASE}/destination-auto/destination`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ destination_id, plan_route }),
   });
   const data = await res.json();
@@ -174,7 +207,7 @@ export async function setDestinationCoordinates(
 ): Promise<DestinationAutoStatus & { message: string }> {
   const res = await fetch(`${API_BASE}/destination-auto/destination`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ x, y, name, plan_route }),
   });
   const data = await res.json();
@@ -185,7 +218,7 @@ export async function setDestinationCoordinates(
 export async function clearDestination(): Promise<DestinationAutoStatus & { message: string }> {
   const res = await fetch(`${API_BASE}/destination-auto/clear`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || data.reason || 'Failed to clear destination');
@@ -209,7 +242,7 @@ export async function fetchDestinationRoute(): Promise<{
 export async function startDestinationNavigation(): Promise<DestinationAutoStatus & { message: string }> {
   const res = await fetch(`${API_BASE}/destination-auto/start`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.reason || data.error || 'Failed to start destination navigation');
@@ -219,7 +252,7 @@ export async function startDestinationNavigation(): Promise<DestinationAutoStatu
 export async function stopDestinationNavigation(): Promise<DestinationAutoStatus & { message: string }> {
   const res = await fetch(`${API_BASE}/destination-auto/stop`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.reason || data.error || 'Failed to stop destination navigation');
@@ -229,7 +262,7 @@ export async function stopDestinationNavigation(): Promise<DestinationAutoStatus
 export async function setDestinationAutoScenario(scenario: string): Promise<DestinationAutoStatus & { message: string; active_scenario: string }> {
   const res = await fetch(`${API_BASE}/destination-auto/scenario`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ scenario }),
   });
   const data = await res.json();

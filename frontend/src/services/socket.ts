@@ -1,4 +1,5 @@
 import { io, Socket } from 'socket.io-client';
+import { getOperatorToken } from './api';
 
 function getSocketUrl(): string | undefined {
   const wsEnv = (import.meta.env.VITE_WS_URL || '').trim();
@@ -24,17 +25,23 @@ class SocketService {
 
     const socketUrl = getSocketUrl();
 
+    // Attach operator auth token if present
+    const token = getOperatorToken();
+    const authPayload = token ? { token } : undefined;
+
     // Use explicit backend WebSocket host in production, or fallback to local proxy
     this.socket = socketUrl
       ? io(socketUrl, {
           transports: ['websocket', 'polling'],
           reconnectionAttempts: 10,
           reconnectionDelay: 1000,
+          auth: authPayload,
         })
       : io({
           transports: ['websocket', 'polling'],
           reconnectionAttempts: 10,
           reconnectionDelay: 1000,
+          auth: authPayload,
         });
 
     this.socket.on('connect', () => {
@@ -81,6 +88,13 @@ class SocketService {
       this.socket.disconnect();
       this.socket = null;
       this.isConnected = false;
+    }
+  }
+
+  updateAuth(token: string) {
+    if (this.socket) {
+      (this.socket as any).auth = token ? { token } : undefined;
+      this.socket.disconnect().connect();
     }
   }
 

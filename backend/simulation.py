@@ -1323,6 +1323,11 @@ class SpotMicroSimulator:
         """
         with self._lock:
             # Type and numeric validation
+            if isinstance(x, bool) or isinstance(y, bool):
+                err = f"Invalid destination coordinates ({x}, {y}): values must be numeric, not boolean."
+                self.add_log("destination", "WARNING", err)
+                return False, err, self.get_destination_auto()
+
             try:
                 xf = float(x)
                 yf = float(y)
