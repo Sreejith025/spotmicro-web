@@ -125,6 +125,45 @@ socketio = SocketIO(
 simulator = SpotMicroSimulator()
 simulator.start()
 
+# ---------------------------------------------------------------------------
+# Robot Agent Connection Registry
+# ---------------------------------------------------------------------------
+_connected_robot_agents: set[str] = set()
+_robot_agents_lock = threading.Lock()
+
+
+def is_robot_agent_connected() -> bool:
+    """Returns True if at least one authenticated Robot Agent is currently connected."""
+    with _robot_agents_lock:
+        return len(_connected_robot_agents) > 0
+
+
+def get_connected_robot_agent_count() -> int:
+    """Returns count of active authenticated Robot Agent clients."""
+    with _robot_agents_lock:
+        return len(_connected_robot_agents)
+
+
+def register_robot_agent_session(sid: str):
+    """Registers a Socket.IO session ID as an active Robot Agent."""
+    with _robot_agents_lock:
+        _connected_robot_agents.add(sid)
+        logger.info(f"Robot Agent registered (sid: {sid}). Active agents: {len(_connected_robot_agents)}")
+
+
+def unregister_robot_agent_session(sid: str):
+    """Unregisters a Socket.IO session ID from active Robot Agents."""
+    with _robot_agents_lock:
+        if sid in _connected_robot_agents:
+            _connected_robot_agents.discard(sid)
+            logger.info(f"Robot Agent unregistered (sid: {sid}). Remaining: {len(_connected_robot_agents)}")
+
+
+def clear_connected_robot_agents():
+    """Clears all registered robot agent sessions (for test isolation and teardown)."""
+    with _robot_agents_lock:
+        _connected_robot_agents.clear()
+
 
 # ---------------------------------------------------------------------------
 # Background WebSocket Telemetry Emitter
@@ -177,7 +216,9 @@ def get_health():
 @app.route("/api/status", methods=["GET"])
 def get_status():
     """Returns high-level system overview status."""
-    return jsonify(simulator.get_status())
+    st = simulator.get_status()
+    st["robot_connected"] = is_robot_agent_connected()
+    return jsonify(st)
 
 
 @app.route("/api/telemetry", methods=["GET"])
@@ -224,10 +265,18 @@ def post_command():
             "mode": "simulation",
         }), 400
 
+    robot_online = is_robot_agent_connected()
+
     # Broadcast updated status immediately over WebSocket
     updated_status = simulator.get_status()
+    updated_status["robot_connected"] = robot_online
     socketio.emit("status_update", updated_status)
-    socketio.emit("command_executed", {"command": cmd, "message": msg, "timestamp": time.time()})
+    socketio.emit("command_executed", {
+        "command": cmd,
+        "message": msg,
+        "robot_connected": robot_online,
+        "timestamp": time.time(),
+    })
 
     return jsonify({
         "status": "ok",
@@ -235,6 +284,9 @@ def post_command():
         "message": msg,
         "mode": "simulation",
         "acknowledged": True,
+        "robot_connected": robot_online,
+        "robot_delivery": "forwarded" if robot_online else "unavailable",
+        "robot_executed": robot_online,
         "timestamp": time.time(),
     })
 
@@ -276,6 +328,7 @@ def post_reset_emergency_stop():
     socketio.emit("status_update", updated_status)
     socketio.emit("auto_mode_update", auto_status)
     socketio.emit("destination_auto_update", dest_status)
+    socketio.emit("emergency_stop_reset", {"message": msg, "timestamp": time.time()})
 
     return jsonify({
         "status": "ok",
@@ -682,6 +735,11 @@ def handle_connect(auth=None):
         logger.warning("Rejected unauthenticated WebSocket connection attempt.")
         from flask_socketio import ConnectionRefusedError
         raise ConnectionRefusedError("Authentication required")
+
+    sid = getattr(request, "sid", None)
+    if sid and auth and isinstance(auth, dict) and auth.get("client_type") == "robot_agent":
+        register_robot_agent_session(sid)
+
     logger.info("WebSocket client connected.")
     emit("status_update", simulator.get_status())
     emit("telemetry_update", simulator.get_telemetry())
@@ -693,7 +751,19 @@ def handle_connect(auth=None):
 @socketio.on("disconnect")
 def handle_disconnect():
     """Handles WebSocket client disconnection."""
+    sid = getattr(request, "sid", None)
+    if sid:
+        unregister_robot_agent_session(sid)
     logger.info("WebSocket client disconnected.")
+
+
+@socketio.on("register_robot_agent")
+def handle_register_robot_agent(data=None):
+    """Explicitly registers the calling socket session as a Robot Agent."""
+    sid = getattr(request, "sid", None)
+    if sid:
+        register_robot_agent_session(sid)
+        emit("robot_agent_registered", {"status": "registered", "sid": sid, "timestamp": time.time()})
 
 
 @socketio.on("ping_server")
