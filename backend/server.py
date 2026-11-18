@@ -57,6 +57,7 @@ try:
         resolve_cors_origins,
         validate_command_parameters,
         validate_logs_limit,
+        verify_operator_token,
     )
 except ImportError:
     try:
@@ -71,6 +72,7 @@ except ImportError:
             resolve_cors_origins,
             validate_command_parameters,
             validate_logs_limit,
+            verify_operator_token,
         )
     except ImportError:
         from security import (
@@ -84,6 +86,7 @@ except ImportError:
             resolve_cors_origins,
             validate_command_parameters,
             validate_logs_limit,
+            verify_operator_token,
         )
 
 # Configure structured logging
@@ -129,6 +132,7 @@ simulator.start()
 # Robot Agent Connection Registry
 # ---------------------------------------------------------------------------
 _connected_robot_agents: set[str] = set()
+_authenticated_sessions: set[str] = set()
 _robot_agents_lock = threading.Lock()
 
 
@@ -142,6 +146,12 @@ def get_connected_robot_agent_count() -> int:
     """Returns count of active authenticated Robot Agent clients."""
     with _robot_agents_lock:
         return len(_connected_robot_agents)
+
+
+def is_session_authenticated(sid: str) -> bool:
+    """Returns True if the given Socket.IO session ID has authenticated."""
+    with _robot_agents_lock:
+        return sid in _authenticated_sessions
 
 
 def register_robot_agent_session(sid: str):
@@ -160,9 +170,10 @@ def unregister_robot_agent_session(sid: str):
 
 
 def clear_connected_robot_agents():
-    """Clears all registered robot agent sessions (for test isolation and teardown)."""
+    """Clears all registered robot agent and auth sessions (for test isolation and teardown)."""
     with _robot_agents_lock:
         _connected_robot_agents.clear()
+        _authenticated_sessions.clear()
 
 
 # ---------------------------------------------------------------------------
@@ -300,7 +311,14 @@ def post_emergency_stop():
     auto_status = simulator.get_auto_mode()
     dest_status = simulator.get_destination_auto()
 
-    socketio.emit("emergency_stop_triggered", {"message": msg, "timestamp": time.time()})
+    robot_online = is_robot_agent_connected()
+    updated_status["robot_connected"] = robot_online
+
+    socketio.emit("emergency_stop_triggered", {
+        "message": msg,
+        "robot_connected": robot_online,
+        "timestamp": time.time(),
+    })
     socketio.emit("status_update", updated_status)
     socketio.emit("auto_mode_update", auto_status)
     socketio.emit("destination_auto_update", dest_status)
@@ -310,6 +328,8 @@ def post_emergency_stop():
         "emergency_stop": True,
         "message": msg,
         "mode": "simulation",
+        "robot_connected": robot_online,
+        "robot_delivery": "forwarded" if robot_online else "unavailable",
         "auto_mode": auto_status,
         "destination_auto": dest_status,
     })
@@ -325,16 +345,24 @@ def post_reset_emergency_stop():
     auto_status = simulator.get_auto_mode()
     dest_status = simulator.get_destination_auto()
 
+    robot_online = is_robot_agent_connected()
+    updated_status["robot_connected"] = robot_online
+
     socketio.emit("status_update", updated_status)
     socketio.emit("auto_mode_update", auto_status)
     socketio.emit("destination_auto_update", dest_status)
-    socketio.emit("emergency_stop_reset", {"message": msg, "timestamp": time.time()})
+    socketio.emit("emergency_stop_reset", {
+        "message": msg,
+        "robot_connected": robot_online,
+        "timestamp": time.time(),
+    })
 
     return jsonify({
         "status": "ok",
         "emergency_stop": False,
         "message": msg,
         "mode": "simulation",
+        "robot_connected": robot_online,
         "auto_mode": auto_status,
         "destination_auto": dest_status,
     })
@@ -737,8 +765,11 @@ def handle_connect(auth=None):
         raise ConnectionRefusedError("Authentication required")
 
     sid = getattr(request, "sid", None)
-    if sid and auth and isinstance(auth, dict) and auth.get("client_type") == "robot_agent":
-        register_robot_agent_session(sid)
+    if sid:
+        with _robot_agents_lock:
+            _authenticated_sessions.add(sid)
+        if auth and isinstance(auth, dict) and auth.get("client_type") == "robot_agent":
+            register_robot_agent_session(sid)
 
     logger.info("WebSocket client connected.")
     emit("status_update", simulator.get_status())
@@ -754,6 +785,8 @@ def handle_disconnect():
     sid = getattr(request, "sid", None)
     if sid:
         unregister_robot_agent_session(sid)
+        with _robot_agents_lock:
+            _authenticated_sessions.discard(sid)
     logger.info("WebSocket client disconnected.")
 
 
@@ -761,9 +794,27 @@ def handle_disconnect():
 def handle_register_robot_agent(data=None):
     """Explicitly registers the calling socket session as a Robot Agent."""
     sid = getattr(request, "sid", None)
-    if sid:
-        register_robot_agent_session(sid)
-        emit("robot_agent_registered", {"status": "registered", "sid": sid, "timestamp": time.time()})
+    if not sid:
+        return
+
+    is_authenticated = False
+    with _robot_agents_lock:
+        is_authenticated = sid in _authenticated_sessions
+
+    # Allow explicit token verification in payload if provided
+    if not is_authenticated and data and isinstance(data, dict) and "token" in data:
+        if verify_operator_token(data.get("token")):
+            with _robot_agents_lock:
+                _authenticated_sessions.add(sid)
+            is_authenticated = True
+
+    if not is_authenticated:
+        logger.warning(f"Rejected unauthenticated robot agent registration attempt for sid: {sid}")
+        emit("registration_error", {"error": "Authentication required", "status": "rejected"})
+        return
+
+    register_robot_agent_session(sid)
+    emit("robot_agent_registered", {"status": "registered", "sid": sid, "timestamp": time.time()})
 
 
 @socketio.on("ping_server")
