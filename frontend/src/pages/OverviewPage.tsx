@@ -14,7 +14,7 @@ import {
   ShieldCheck, 
   Zap 
 } from 'lucide-react';
-import { NavigationData, RobotStatus, TelemetryData } from '../types';
+import { getDashboardModeInfo, NavigationData, RobotStatus, TelemetryData } from '../types';
 import { Card } from '../components/common/Card';
 import { Badge } from '../components/common/Badge';
 import { SimulatedBanner } from '../components/common/SimulatedBanner';
@@ -32,7 +32,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
   navigation,
   onNavigateTab,
 }) => {
-  const isEmergency = status?.emergency_stop ?? false;
+  const { hardwareActive, emergencyStop: isEmergency, modeTitle } = getDashboardModeInfo(status);
   const decisionCmd = navigation?.decision?.command ?? 'STOP';
   const decisionReason = navigation?.decision?.reason ?? 'Initial safe state';
 
@@ -47,8 +47,8 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Top Simulation Warning Banner */}
-      <SimulatedBanner />
+      {/* Top Simulation / Hardware Status Banner */}
+      <SimulatedBanner status={status} />
 
       {/* 4 Summary Metric Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -56,14 +56,34 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
         <Card>
           <div className="flex items-center justify-between">
             <span className="text-xs font-mono text-slate-500 uppercase tracking-wider">SYSTEM MODE</span>
-            <Cpu className="w-4 h-4 text-fiery-teal" />
+            <Cpu className={`w-4 h-4 ${hardwareActive ? 'text-emerald-600' : 'text-fiery-teal'}`} />
           </div>
           <div className="mt-2 flex items-baseline gap-2">
-            <span className="text-xl font-bold font-mono text-slate-800">SIMULATION</span>
+            <span className={`text-xl font-bold font-mono ${hardwareActive ? 'text-emerald-700' : 'text-slate-800'}`}>
+              {modeTitle}
+            </span>
           </div>
           <div className="mt-3 flex items-center justify-between text-xs font-mono text-slate-500 border-t border-slate-100 pt-2">
-            <span>Hardware Lock:</span>
-            <span className="text-fiery-teal font-semibold">DECOUPLED</span>
+            <span>{hardwareActive ? 'Hardware Status:' : 'Hardware Lock:'}</span>
+            <span
+              className={`font-semibold ${
+                isEmergency
+                  ? 'text-fiery-crimson'
+                  : hardwareActive
+                    ? 'text-emerald-700'
+                    : 'text-fiery-teal'
+              }`}
+            >
+              {isEmergency
+                ? 'ESTOP STOPPED'
+                : hardwareActive
+                  ? 'HARDWARE CONNECTED'
+                  : status?.robot_connected && status?.hardware_enabled && !status?.hardware_ready
+                    ? 'INIT FAILED'
+                    : status?.robot_connected
+                      ? 'PI CONNECTED (DISABLED)'
+                      : 'DECOUPLED'}
+            </span>
           </div>
         </Card>
 

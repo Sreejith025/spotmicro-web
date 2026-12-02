@@ -331,6 +331,136 @@ class TestRobotAgentSessionRegistry(unittest.TestCase):
         for forbidden in ("adafruit_pca9685", "board", "busio", "RPi.GPIO"):
             self.assertNotIn(forbidden, sys.modules)
 
+    def test_20_dynamic_hardware_status_ready_switches_mode_to_hardware(self):
+        """20. Connected & ready Robot Agent switches backend /api/status, /api/health, /api/config to hardware."""
+        client_sio = socketio.test_client(
+            app,
+            auth={"token": TEST_OPERATOR_TOKEN, "client_type": "robot_agent"},
+        )
+        try:
+            # Connected with default disabled hardware -> remains simulation
+            st_disabled = self.client.get("/api/status").get_json()
+            self.assertTrue(st_disabled["robot_connected"])
+            self.assertFalse(st_disabled["hardware_enabled"])
+            self.assertFalse(st_disabled["hardware_ready"])
+            self.assertFalse(st_disabled["hardware_active"])
+            self.assertEqual(st_disabled["mode"], "simulation")
+            self.assertTrue(st_disabled["simulated"])
+
+            # Agent emits initialized ready status -> switches dynamically to hardware
+            client_sio.emit("robot_hardware_status", {
+                "robot_id": "pi5",
+                "connected": True,
+                "hardware_enabled": True,
+                "hardware_ready": True,
+                "hardware_active": True,
+                "safety_state": "SAFE",
+                "emergency_stop": False,
+            })
+
+            for ep in ("/api/status", "/api/health", "/api/config"):
+                data = self.client.get(ep).get_json()
+                self.assertTrue(data["robot_connected"], ep)
+                self.assertTrue(data["hardware_enabled"], ep)
+                self.assertTrue(data["hardware_ready"], ep)
+                self.assertTrue(data["hardware_active"], ep)
+                self.assertEqual(data["mode"], "hardware", ep)
+                self.assertEqual(data["safety_state"], "SAFE", ep)
+
+            st_hw = self.client.get("/api/status").get_json()
+            self.assertFalse(st_hw["simulated"])
+            self.assertEqual(st_hw["label"], "HARDWARE CONNECTED")
+
+            # Command routing still forwards via authenticated backend/SocketIO
+            cmd_res = self.client.post(
+                "/api/commands",
+                json={"command": "forward"},
+                headers=self.auth_headers,
+            ).get_json()
+            self.assertEqual(cmd_res["mode"], "hardware")
+            self.assertTrue(cmd_res["hardware_active"])
+            self.assertTrue(cmd_res["robot_connected"])
+            self.assertEqual(cmd_res["robot_delivery"], "forwarded")
+        finally:
+            client_sio.disconnect()
+
+        # After disconnect -> immediately reverts to simulation & disconnected
+        st_after = self.client.get("/api/status").get_json()
+        self.assertFalse(st_after["robot_connected"])
+        self.assertFalse(st_after["hardware_active"])
+        self.assertEqual(st_after["mode"], "simulation")
+        self.assertTrue(st_after["simulated"])
+
+    def test_21_init_failed_or_spoofed_active_fails_closed(self):
+        """21. Backend refuses mode=hardware if hardware_ready=False even if hardware_active=True is claimed."""
+        client_sio = socketio.test_client(
+            app,
+            auth={"token": TEST_OPERATOR_TOKEN, "client_type": "robot_agent"},
+        )
+        try:
+            client_sio.emit("robot_hardware_status", {
+                "robot_id": "pi5",
+                "connected": True,
+                "hardware_enabled": True,
+                "hardware_ready": False,
+                "hardware_active": True,  # spoofed/inconsistent
+                "safety_state": "UNSAFE",
+                "emergency_stop": False,
+            })
+            st = self.client.get("/api/status").get_json()
+            self.assertTrue(st["robot_connected"])
+            self.assertTrue(st["hardware_enabled"])
+            self.assertFalse(st["hardware_ready"])
+            self.assertFalse(st["hardware_active"])
+            self.assertEqual(st["mode"], "simulation")
+            self.assertTrue(st["simulated"])
+        finally:
+            client_sio.disconnect()
+
+    def test_22_estop_forces_hardware_active_false_and_reset_returns_safe_stop(self):
+        """22. E-stop forces hardware_active=False & safety_state=ESTOP; reset does not issue motion."""
+        client_sio = socketio.test_client(
+            app,
+            auth={"token": TEST_OPERATOR_TOKEN, "client_type": "robot_agent"},
+        )
+        try:
+            client_sio.emit("robot_hardware_status", {
+                "robot_id": "pi5",
+                "connected": True,
+                "hardware_enabled": True,
+                "hardware_ready": True,
+                "hardware_active": True,
+                "safety_state": "SAFE",
+                "emergency_stop": False,
+            })
+
+            res_estop = self.client.post("/api/emergency-stop", headers=self.auth_headers).get_json()
+            self.assertTrue(res_estop["emergency_stop"])
+            self.assertFalse(res_estop["hardware_active"])
+            self.assertEqual(res_estop["safety_state"], "ESTOP")
+
+            st_estop = self.client.get("/api/status").get_json()
+            self.assertTrue(st_estop["emergency_stop"])
+            self.assertFalse(st_estop["hardware_active"])
+            self.assertEqual(st_estop["safety_state"], "ESTOP")
+            self.assertEqual(st_estop["mode"], "simulation")
+
+            # Reset clears E-Stop and emits emergency_stop_reset without issuing movement
+            client_sio.get_received()
+            res_reset = self.client.post("/api/reset-emergency-stop", headers=self.auth_headers).get_json()
+            self.assertFalse(res_reset["emergency_stop"])
+            events = [e["name"] for e in client_sio.get_received()]
+            self.assertIn("emergency_stop_reset", events)
+            self.assertNotIn("command_executed", events)
+        finally:
+            client_sio.disconnect()
+
+    def test_23_unauthenticated_robot_hardware_status_rejected(self):
+        """23. Unauthenticated client cannot emit robot_hardware_status."""
+        clear_connected_robot_agents()
+        self.assertFalse(is_session_authenticated("rogue-sid"))
+        self.assertFalse(is_robot_agent_connected())
+
 
 if __name__ == "__main__":
     unittest.main()

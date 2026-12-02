@@ -12,7 +12,7 @@ import {
   ShieldAlert, 
   Zap 
 } from 'lucide-react';
-import { AutoModeStatus, DestinationAutoStatus, NavigationData } from '../types';
+import { AutoModeStatus, DestinationAutoStatus, NavigationData, RobotStatus } from '../types';
 import { Card } from '../components/common/Card';
 import { Badge } from '../components/common/Badge';
 import { SimulatedBanner } from '../components/common/SimulatedBanner';
@@ -21,9 +21,10 @@ interface AIVisionPageProps {
   navigation: NavigationData | null;
   autoMode?: AutoModeStatus | null;
   destinationAuto?: DestinationAutoStatus | null;
+  status?: RobotStatus | null;
 }
 
-export const AIVisionPage: React.FC<AIVisionPageProps> = ({ navigation, autoMode, destinationAuto }) => {
+export const AIVisionPage: React.FC<AIVisionPageProps> = ({ navigation, autoMode, destinationAuto, status = null }) => {
   const [streamOnline, setStreamOnline] = useState(true);
   const isAIDetecting = autoMode?.ai_detection || destinationAuto?.state === 'NAVIGATING' || destinationAuto?.state === 'OBSTACLE_AVOIDANCE';
   const decision = navigation?.decision?.command ?? 'STOP';
@@ -44,7 +45,7 @@ export const AIVisionPage: React.FC<AIVisionPageProps> = ({ navigation, autoMode
 
   return (
     <div className="space-y-6">
-      <SimulatedBanner />
+      <SimulatedBanner status={status} />
 
       {/* Perception Mode & Cloud Deployment Notice */}
       <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 font-mono text-xs shadow-2xs">

@@ -83,8 +83,13 @@ export interface DestinationAutoStatus {
 
 export interface RobotStatus {
   connected: boolean;
+  robot_connected?: boolean;
+  robot_id?: string | null;
   mode: string;
+  hardware_enabled?: boolean;
+  hardware_ready?: boolean;
   hardware_active: boolean;
+  safety_state?: string;
   emergency_stop: boolean;
   current_posture: 'stand' | 'sit' | 'walking' | 'stopped';
   last_command: string;
@@ -99,6 +104,31 @@ export interface RobotStatus {
   simulated: boolean;
   label: string;
   timestamp: number;
+}
+
+export function isHardwareControlActive(status: RobotStatus | null | undefined): boolean {
+  if (!status) return false;
+  return (
+    status.robot_connected === true &&
+    status.hardware_enabled === true &&
+    status.hardware_ready === true &&
+    status.hardware_active === true &&
+    status.emergency_stop === false &&
+    status.safety_state === 'SAFE'
+  );
+}
+
+export function getDashboardModeInfo(status: RobotStatus | null | undefined) {
+  const hardwareActive = isHardwareControlActive(status);
+  const emergencyStop = status?.emergency_stop === true;
+  return {
+    hardwareActive,
+    emergencyStop,
+    modeBadge: hardwareActive ? 'HARDWARE' : 'SIMULATED',
+    bannerBadge: hardwareActive ? 'HARDWARE CONNECTED' : 'SIMULATED ONLY',
+    controlBadge: hardwareActive ? 'HARDWARE CONTROL' : 'SIMULATED ONLY',
+    modeTitle: hardwareActive ? 'HARDWARE' : 'SIMULATION',
+  };
 }
 
 export interface SensorReading {
@@ -178,7 +208,11 @@ export interface ScenarioInfo {
 
 export interface ConfigData {
   mode: string;
+  robot_connected?: boolean;
+  hardware_enabled?: boolean;
+  hardware_ready?: boolean;
   hardware_active: boolean;
+  safety_state?: string;
   allowed_commands: string[];
   command_timeout_s: number;
   available_scenarios: ScenarioInfo[];

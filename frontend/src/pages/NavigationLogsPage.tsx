@@ -11,7 +11,7 @@ import {
   Search, 
   Trash2 
 } from 'lucide-react';
-import { LogEntry } from '../types';
+import { LogEntry, RobotStatus } from '../types';
 import { Card } from '../components/common/Card';
 import { Badge } from '../components/common/Badge';
 import { SimulatedBanner } from '../components/common/SimulatedBanner';
@@ -19,11 +19,13 @@ import { SimulatedBanner } from '../components/common/SimulatedBanner';
 interface NavigationLogsPageProps {
   logs: LogEntry[];
   onRefreshLogs: () => void;
+  status?: RobotStatus | null;
 }
 
 export const NavigationLogsPage: React.FC<NavigationLogsPageProps> = ({
   logs,
   onRefreshLogs,
+  status = null,
 }) => {
   const [filterCategory, setFilterCategory] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -64,7 +66,7 @@ export const NavigationLogsPage: React.FC<NavigationLogsPageProps> = ({
 
   return (
     <div className="space-y-6">
-      <SimulatedBanner />
+      <SimulatedBanner status={status} />
 
       <Card
         title="Real-Time Event & Navigation Log"

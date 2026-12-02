@@ -80,7 +80,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
   return (
     <div className="space-y-6">
-      <SimulatedBanner />
+      <SimulatedBanner status={status} />
 
       {/* Operator Authentication (Security Stage 1) */}
       <Card

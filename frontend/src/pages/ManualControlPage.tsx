@@ -26,7 +26,13 @@ import {
   Square,
   XCircle 
 } from 'lucide-react';
-import { AutoModeStatus, DestinationAutoStatus, RobotStatus, SimulatedDestination } from '../types';
+import {
+  AutoModeStatus,
+  DestinationAutoStatus,
+  getDashboardModeInfo,
+  RobotStatus,
+  SimulatedDestination,
+} from '../types';
 import { Card } from '../components/common/Card';
 import { Badge } from '../components/common/Badge';
 import { SimulatedBanner } from '../components/common/SimulatedBanner';
@@ -85,7 +91,7 @@ export const ManualControlPage: React.FC<ManualControlPageProps> = ({
   // Hardware mode lock confirmation dialog state
   const [showHardwareWarning, setShowHardwareWarning] = useState(false);
 
-  const isEmergency = status?.emergency_stop ?? false;
+  const { hardwareActive, emergencyStop: isEmergency, controlBadge } = getDashboardModeInfo(status);
   const isFreeAutoActive = autoMode?.state === 'ACTIVE';
   const isDestNavigating = destinationAuto?.state === 'NAVIGATING' || destinationAuto?.state === 'OBSTACLE_AVOIDANCE';
   const isAnyAutoActive = isFreeAutoActive || isDestNavigating;
@@ -444,7 +450,7 @@ export const ManualControlPage: React.FC<ManualControlPageProps> = ({
 
   return (
     <div className="space-y-6">
-      <SimulatedBanner />
+      <SimulatedBanner status={status} />
 
       {/* Emergency Alert Banner if Active */}
       {isEmergency && (
@@ -1036,8 +1042,8 @@ export const ManualControlPage: React.FC<ManualControlPageProps> = ({
             title="Directional Locomotion Controls"
             subtitle="D-Pad Control / Keyboard (W, A, S, D, Space to Stop)"
             action={
-              <Badge variant="amber" className="text-[10px]">
-                SIMULATED ONLY
+              <Badge variant={hardwareActive ? 'green' : 'amber'} className="text-[10px]">
+                {controlBadge}
               </Badge>
             }
           >
@@ -1220,22 +1226,52 @@ export const ManualControlPage: React.FC<ManualControlPageProps> = ({
             </div>
           </Card>
 
-          {/* Hardware Lockout Notice */}
-          <Card title="Physical Hardware Mode Lock">
+          {/* Hardware Status & Interlock Notice */}
+          <Card title="Physical Hardware Interlock">
             <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2 font-mono text-xs">
-              <div className="flex items-center gap-2 text-fiery-rust font-semibold">
-                <Lock className="w-4 h-4 text-fiery-rust" />
-                <span>HARDWARE DISABLED</span>
-              </div>
-              <p className="text-[11px] text-slate-500 leading-tight">
-                To prevent accidental motor damage, physical PCA9685 servo control is locked in Stage 3.
-              </p>
-              <button
-                onClick={() => setShowHardwareWarning(true)}
-                className="w-full mt-2 py-1.5 px-3 rounded bg-white hover:bg-slate-50 text-slate-700 text-[10px] uppercase font-bold tracking-wider transition border border-slate-300"
-              >
-                REQUEST HARDWARE UNLOCK
-              </button>
+              {isEmergency ? (
+                <>
+                  <div className="flex items-center gap-2 text-fiery-crimson font-semibold">
+                    <ShieldAlert className="w-4 h-4 text-fiery-crimson" />
+                    <span>E-STOP ENGAGED (STOPPED)</span>
+                  </div>
+                  <p className="text-[11px] text-slate-600 leading-tight">
+                    Emergency Stop is active. Hardware execution is blocked (safety_state=ESTOP) and servos are released.
+                  </p>
+                </>
+              ) : hardwareActive ? (
+                <>
+                  <div className="flex items-center gap-2 text-emerald-700 font-semibold">
+                    <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                    <span>HARDWARE CONNECTED</span>
+                  </div>
+                  <p className="text-[11px] text-slate-600 leading-tight">
+                    Commands route via Render to Raspberry Pi 5 Robot Agent, gated by LocalSafetyAuthority &amp; Watchdog.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <div className="flex items-center gap-2 text-fiery-rust font-semibold">
+                    <Lock className="w-4 h-4 text-fiery-rust" />
+                    <span>
+                      {status?.robot_connected && status?.hardware_enabled && !status?.hardware_ready
+                        ? 'HARDWARE INIT FAILED'
+                        : 'HARDWARE DISABLED'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 leading-tight">
+                    {status?.robot_connected
+                      ? 'Pi Robot Agent is connected, but hardware execution is disabled or not ready on the Pi.'
+                      : 'No ready Robot Agent connected. Browser controls never access PCA9685 directly.'}
+                  </p>
+                  <button
+                    onClick={() => setShowHardwareWarning(true)}
+                    className="w-full mt-2 py-1.5 px-3 rounded bg-white hover:bg-slate-50 text-slate-700 text-[10px] uppercase font-bold tracking-wider transition border border-slate-300"
+                  >
+                    HARDWARE SAFETY DETAILS
+                  </button>
+                </>
+              )}
             </div>
           </Card>
         </div>

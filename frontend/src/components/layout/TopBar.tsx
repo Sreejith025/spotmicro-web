@@ -10,7 +10,7 @@ import {
   Wifi, 
   WifiOff 
 } from 'lucide-react';
-import { RobotStatus } from '../../types';
+import { getDashboardModeInfo, RobotStatus } from '../../types';
 import { Badge } from '../common/Badge';
 
 interface TopBarProps {
@@ -28,7 +28,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onResetEmergencyStop,
   onToggleMobileMenu,
 }) => {
-  const isEmergency = status?.emergency_stop ?? false;
+  const { hardwareActive, emergencyStop: isEmergency, modeBadge } = getDashboardModeInfo(status);
   const batteryPct = status?.battery?.percentage ?? 85;
   const batteryVoltage = status?.battery?.voltage ?? 7.8;
 
@@ -55,9 +55,14 @@ export const TopBar: React.FC<TopBarProps> = ({
           <span className="font-mono font-bold text-slate-800 tracking-wider text-sm hidden sm:inline">
             SPOTMICRO // TELEMETRY
           </span>
-          <Badge variant="amber" className="text-[10px]">
-            SIMULATED
+          <Badge variant={hardwareActive ? 'green' : 'amber'} className="text-[10px]">
+            {modeBadge}
           </Badge>
+          {isEmergency && (
+            <Badge variant="crimson" pulse className="text-[10px]">
+              ESTOP STOPPED
+            </Badge>
+          )}
         </div>
       </div>
 

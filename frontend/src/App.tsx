@@ -95,6 +95,10 @@ export function App() {
       loadInitialData();
     });
 
+    const unsubEStopReset = socketService.on('emergency_stop_reset', () => {
+      loadInitialData();
+    });
+
     const unsubCmd = socketService.on('command_executed', () => {
       fetchLogs(50).then((res) => setLogs(res.logs)).catch(() => {});
     });
@@ -120,6 +124,7 @@ export function App() {
       unsubTelemetry();
       unsubNav();
       unsubEStop();
+      unsubEStopReset();
       unsubCmd();
       unsubAuto();
       unsubDestAuto();
@@ -163,6 +168,7 @@ export function App() {
         onTabChange={setActiveTab}
         mobileOpen={mobileOpen}
         onCloseMobile={() => setMobileOpen(false)}
+        status={status}
       />
 
       {/* Main Content Area */}
@@ -201,12 +207,14 @@ export function App() {
               navigation={navigation}
               autoMode={autoMode}
               destinationAuto={destinationAuto}
+              status={status}
             />
           )}
 
           {activeTab === 'sensors' && (
             <SensorsTelemetryPage
               telemetry={telemetry}
+              status={status}
             />
           )}
 
@@ -214,6 +222,7 @@ export function App() {
             <NavigationLogsPage
               logs={logs}
               onRefreshLogs={refreshLogs}
+              status={status}
             />
           )}
 

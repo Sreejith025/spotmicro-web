@@ -129,11 +129,69 @@ simulator = SpotMicroSimulator()
 simulator.start()
 
 # ---------------------------------------------------------------------------
-# Robot Agent Connection Registry
+# Robot Agent Connection & Hardware Status Registry
 # ---------------------------------------------------------------------------
-_connected_robot_agents: set[str] = set()
+_connected_robot_agents: dict[str, Dict[str, Any]] = {}
 _authenticated_sessions: set[str] = set()
 _robot_agents_lock = threading.Lock()
+
+_HARDWARE_STATUS_KEYS = frozenset({
+    "robot_id",
+    "connected",
+    "robot_connected",
+    "hardware_enabled",
+    "hardware_ready",
+    "hardware_active",
+    "safety_state",
+    "emergency_stop",
+    "watchdog_stale",
+})
+
+
+def _sanitize_robot_status(data: Any, existing: Dict[str, Any] | None = None) -> Dict[str, Any]:
+    """Extracts sanitized non-secret hardware/safety state from a robot agent payload."""
+    base: Dict[str, Any] = dict(existing) if existing else {
+        "robot_id": "pi5",
+        "connected": True,
+        "hardware_enabled": False,
+        "hardware_ready": False,
+        "hardware_active": False,
+        "safety_state": "SAFE",
+        "emergency_stop": False,
+        "watchdog_stale": False,
+    }
+    if isinstance(data, dict):
+        if isinstance(data.get("robot_id"), str) and data["robot_id"].strip():
+            base["robot_id"] = data["robot_id"].strip()[:32]
+        elif isinstance(data.get("agent"), str) and data["agent"].strip():
+            base["robot_id"] = data["agent"].strip()[:32]
+
+        for flag in ("hardware_enabled", "hardware_ready", "hardware_active", "emergency_stop", "watchdog_stale"):
+            if flag in data:
+                base[flag] = data.get(flag) is True
+
+        if "safety_state" in data and isinstance(data.get("safety_state"), str):
+            raw_state = data["safety_state"].strip().upper()
+            if raw_state in ("SAFE", "ESTOP", "STALE", "DISCONNECTED", "UNSAFE", "SAFE_IDLE"):
+                base["safety_state"] = raw_state
+
+    # Fail-closed runtime recomputation
+    if base["emergency_stop"]:
+        base["safety_state"] = "ESTOP"
+    elif base["watchdog_stale"]:
+        base["safety_state"] = "STALE"
+
+    base["hardware_active"] = bool(
+        base["connected"]
+        and base["hardware_enabled"]
+        and base["hardware_ready"]
+        and base["hardware_active"]
+        and not base["emergency_stop"]
+        and not base["watchdog_stale"]
+        and base["safety_state"] == "SAFE"
+    )
+    base["last_seen"] = time.time()
+    return base
 
 
 def is_robot_agent_connected() -> bool:
@@ -154,19 +212,41 @@ def is_session_authenticated(sid: str) -> bool:
         return sid in _authenticated_sessions
 
 
-def register_robot_agent_session(sid: str):
-    """Registers a Socket.IO session ID as an active Robot Agent."""
+def register_robot_agent_session(sid: str, status_data: Any = None):
+    """Registers a Socket.IO session ID as an active Robot Agent with safe status defaults."""
     with _robot_agents_lock:
-        _connected_robot_agents.add(sid)
-        logger.info(f"Robot Agent registered (sid: {sid}). Active agents: {len(_connected_robot_agents)}")
+        existing = _connected_robot_agents.get(sid)
+        entry = _sanitize_robot_status(status_data, existing=existing)
+        entry["sid"] = sid
+        entry["connected"] = True
+        _connected_robot_agents[sid] = entry
+        logger.info(
+            f"Robot Agent registered (sid: {sid}, hardware_enabled={entry['hardware_enabled']}, "
+            f"hardware_ready={entry['hardware_ready']}, hardware_active={entry['hardware_active']}). "
+            f"Active agents: {len(_connected_robot_agents)}"
+        )
 
 
-def unregister_robot_agent_session(sid: str):
-    """Unregisters a Socket.IO session ID from active Robot Agents."""
+def update_robot_agent_status(sid: str, status_data: Any) -> bool:
+    """Updates hardware/safety telemetry for a registered Robot Agent session."""
+    with _robot_agents_lock:
+        if sid not in _connected_robot_agents:
+            return False
+        entry = _sanitize_robot_status(status_data, existing=_connected_robot_agents[sid])
+        entry["sid"] = sid
+        entry["connected"] = True
+        _connected_robot_agents[sid] = entry
+        return True
+
+
+def unregister_robot_agent_session(sid: str) -> bool:
+    """Unregisters a Socket.IO session ID from active Robot Agents. Returns True if removed."""
     with _robot_agents_lock:
         if sid in _connected_robot_agents:
-            _connected_robot_agents.discard(sid)
+            _connected_robot_agents.pop(sid, None)
             logger.info(f"Robot Agent unregistered (sid: {sid}). Remaining: {len(_connected_robot_agents)}")
+            return True
+        return False
 
 
 def clear_connected_robot_agents():
@@ -174,6 +254,81 @@ def clear_connected_robot_agents():
     with _robot_agents_lock:
         _connected_robot_agents.clear()
         _authenticated_sessions.clear()
+
+
+def get_robot_hardware_summary() -> Dict[str, Any]:
+    """
+    Computes the authoritative dynamic simulation/hardware state from
+    connected Robot Agent telemetry and backend Emergency Stop state.
+    """
+    backend_estop = bool(simulator.state.emergency_stop)
+    with _robot_agents_lock:
+        if not _connected_robot_agents:
+            return {
+                "robot_connected": False,
+                "robot_count": 0,
+                "robot_id": None,
+                "hardware_enabled": False,
+                "hardware_ready": False,
+                "hardware_active": False,
+                "safety_state": "ESTOP" if backend_estop else "DISCONNECTED",
+                "emergency_stop": backend_estop,
+                "mode": "simulation",
+                "simulated": True,
+                "label": "SIMULATED / DEMO",
+            }
+
+        # Pick most recently seen agent (preferring hardware_active if multiple)
+        agents = list(_connected_robot_agents.values())
+        agents.sort(
+            key=lambda e: (bool(e.get("hardware_active")), float(e.get("last_seen", 0.0))),
+            reverse=True,
+        )
+        primary = agents[0]
+        agent_estop = bool(primary.get("emergency_stop")) or backend_estop
+        hw_enabled = bool(primary.get("hardware_enabled"))
+        hw_ready = bool(primary.get("hardware_ready"))
+        safety_state = "ESTOP" if agent_estop else str(primary.get("safety_state", "SAFE")).upper()
+
+        hw_active = bool(
+            hw_enabled
+            and hw_ready
+            and primary.get("hardware_active") is True
+            and not agent_estop
+            and not primary.get("watchdog_stale")
+            and safety_state == "SAFE"
+        )
+        mode = "hardware" if hw_active else "simulation"
+        return {
+            "robot_connected": True,
+            "robot_count": len(agents),
+            "robot_id": primary.get("robot_id", "pi5"),
+            "hardware_enabled": hw_enabled,
+            "hardware_ready": hw_ready,
+            "hardware_active": hw_active,
+            "safety_state": safety_state,
+            "emergency_stop": agent_estop,
+            "mode": mode,
+            "simulated": not hw_active,
+            "label": "HARDWARE CONNECTED" if hw_active else "SIMULATED / DEMO",
+        }
+
+
+def _build_enriched_status() -> Dict[str, Any]:
+    """Combines simulator telemetry status with authoritative Pi Robot Agent state."""
+    st = simulator.get_status()
+    summary = get_robot_hardware_summary()
+    st["robot_connected"] = summary["robot_connected"]
+    st["robot_id"] = summary["robot_id"]
+    st["hardware_enabled"] = summary["hardware_enabled"]
+    st["hardware_ready"] = summary["hardware_ready"]
+    st["hardware_active"] = summary["hardware_active"]
+    st["safety_state"] = summary["safety_state"]
+    st["emergency_stop"] = bool(st.get("emergency_stop")) or summary["emergency_stop"]
+    st["mode"] = summary["mode"]
+    st["simulated"] = summary["simulated"]
+    st["label"] = summary["label"]
+    return st
 
 
 # ---------------------------------------------------------------------------
@@ -186,7 +341,7 @@ def _background_telemetry_worker():
         time.sleep(1.0)
         try:
             with app.app_context():
-                status = simulator.get_status()
+                status = _build_enriched_status()
                 telemetry = simulator.get_telemetry()
                 navigation = simulator.get_navigation()
                 auto_mode = simulator.get_auto_mode()
@@ -214,12 +369,18 @@ telemetry_thread.start()
 
 @app.route("/api/health", methods=["GET"])
 def get_health():
-    """Health check endpoint confirming simulation backend is operational."""
+    """Health check endpoint reporting live backend & robot hardware state."""
+    summary = get_robot_hardware_summary()
     return jsonify({
         "status": "ok",
         "service": "spotmicro-control-backend",
-        "mode": "simulation",
-        "hardware_active": False,
+        "mode": summary["mode"],
+        "robot_connected": summary["robot_connected"],
+        "hardware_enabled": summary["hardware_enabled"],
+        "hardware_ready": summary["hardware_ready"],
+        "hardware_active": summary["hardware_active"],
+        "safety_state": summary["safety_state"],
+        "emergency_stop": summary["emergency_stop"],
         "timestamp": time.time(),
     })
 
@@ -227,9 +388,7 @@ def get_health():
 @app.route("/api/status", methods=["GET"])
 def get_status():
     """Returns high-level system overview status."""
-    st = simulator.get_status()
-    st["robot_connected"] = is_robot_agent_connected()
-    return jsonify(st)
+    return jsonify(_build_enriched_status())
 
 
 @app.route("/api/telemetry", methods=["GET"])
@@ -276,16 +435,18 @@ def post_command():
             "mode": "simulation",
         }), 400
 
-    robot_online = is_robot_agent_connected()
+    summary = get_robot_hardware_summary()
+    robot_online = summary["robot_connected"]
 
     # Broadcast updated status immediately over WebSocket
-    updated_status = simulator.get_status()
-    updated_status["robot_connected"] = robot_online
+    updated_status = _build_enriched_status()
     socketio.emit("status_update", updated_status)
     socketio.emit("command_executed", {
         "command": cmd,
         "message": msg,
         "robot_connected": robot_online,
+        "hardware_active": summary["hardware_active"],
+        "mode": summary["mode"],
         "timestamp": time.time(),
     })
 
@@ -293,9 +454,13 @@ def post_command():
         "status": "ok",
         "command": cmd,
         "message": msg,
-        "mode": "simulation",
+        "mode": summary["mode"],
         "acknowledged": True,
         "robot_connected": robot_online,
+        "hardware_enabled": summary["hardware_enabled"],
+        "hardware_ready": summary["hardware_ready"],
+        "hardware_active": summary["hardware_active"],
+        "safety_state": summary["safety_state"],
         "robot_delivery": "forwarded" if robot_online else "unavailable",
         "robot_executed": robot_online,
         "timestamp": time.time(),
@@ -305,18 +470,19 @@ def post_command():
 @app.route("/api/emergency-stop", methods=["POST"])
 @require_operator_token
 def post_emergency_stop():
-    """Immediately triggers Emergency Stop, halting simulated motion."""
+    """Immediately triggers Emergency Stop, halting simulated and robot hardware motion."""
     msg = simulator.trigger_emergency_stop()
-    updated_status = simulator.get_status()
+    updated_status = _build_enriched_status()
     auto_status = simulator.get_auto_mode()
     dest_status = simulator.get_destination_auto()
-
-    robot_online = is_robot_agent_connected()
-    updated_status["robot_connected"] = robot_online
+    robot_online = updated_status["robot_connected"]
 
     socketio.emit("emergency_stop_triggered", {
         "message": msg,
         "robot_connected": robot_online,
+        "hardware_active": False,
+        "safety_state": "ESTOP",
+        "emergency_stop": True,
         "timestamp": time.time(),
     })
     socketio.emit("status_update", updated_status)
@@ -327,8 +493,12 @@ def post_emergency_stop():
         "status": "ok",
         "emergency_stop": True,
         "message": msg,
-        "mode": "simulation",
+        "mode": updated_status["mode"],
         "robot_connected": robot_online,
+        "hardware_enabled": updated_status["hardware_enabled"],
+        "hardware_ready": updated_status["hardware_ready"],
+        "hardware_active": False,
+        "safety_state": "ESTOP",
         "robot_delivery": "forwarded" if robot_online else "unavailable",
         "auto_mode": auto_status,
         "destination_auto": dest_status,
@@ -339,14 +509,12 @@ def post_emergency_stop():
 @require_operator_token
 @rate_limit("reset_estop", max_requests=1, window_seconds=3.0)
 def post_reset_emergency_stop():
-    """Clears the Emergency Stop lock."""
+    """Clears the Emergency Stop lock. Does NOT trigger automatic movement."""
     msg = simulator.reset_emergency_stop()
-    updated_status = simulator.get_status()
+    updated_status = _build_enriched_status()
     auto_status = simulator.get_auto_mode()
     dest_status = simulator.get_destination_auto()
-
-    robot_online = is_robot_agent_connected()
-    updated_status["robot_connected"] = robot_online
+    robot_online = updated_status["robot_connected"]
 
     socketio.emit("status_update", updated_status)
     socketio.emit("auto_mode_update", auto_status)
@@ -354,6 +522,8 @@ def post_reset_emergency_stop():
     socketio.emit("emergency_stop_reset", {
         "message": msg,
         "robot_connected": robot_online,
+        "hardware_active": updated_status["hardware_active"],
+        "safety_state": updated_status["safety_state"],
         "timestamp": time.time(),
     })
 
@@ -361,8 +531,12 @@ def post_reset_emergency_stop():
         "status": "ok",
         "emergency_stop": False,
         "message": msg,
-        "mode": "simulation",
+        "mode": updated_status["mode"],
         "robot_connected": robot_online,
+        "hardware_enabled": updated_status["hardware_enabled"],
+        "hardware_ready": updated_status["hardware_ready"],
+        "hardware_active": updated_status["hardware_active"],
+        "safety_state": updated_status["safety_state"],
         "auto_mode": auto_status,
         "destination_auto": dest_status,
     })
@@ -719,9 +893,14 @@ def post_destination_auto_scenario():
 @app.route("/api/config", methods=["GET"])
 def get_config():
     """Returns dashboard and safety configurations."""
+    summary = get_robot_hardware_summary()
     return jsonify({
-        "mode": "simulation",
-        "hardware_active": False,
+        "mode": summary["mode"],
+        "robot_connected": summary["robot_connected"],
+        "hardware_enabled": summary["hardware_enabled"],
+        "hardware_ready": summary["hardware_ready"],
+        "hardware_active": summary["hardware_active"],
+        "safety_state": summary["safety_state"],
         "allowed_commands": list(simulator.ALLOWED_COMMANDS),
         "command_timeout_s": simulator.state.command_timeout_s,
         "available_scenarios": [
@@ -729,14 +908,14 @@ def get_config():
             for k, v in simulator.SCENARIOS.items()
         ],
         "safety_rules": [
-            "Hardware operations strictly decoupled during simulation.",
+            "Hardware operations strictly decoupled unless Pi Robot Agent reports safe ready hardware.",
             "Emergency Stop has top priority over all movements.",
             "Missing sensor readings never imply a clear path.",
             "Unverified reverse movement is blocked.",
             "Automatic stair climbing is disabled.",
         ],
-        "simulated": True,
-        "label": "SIMULATED / DEMO",
+        "simulated": summary["simulated"],
+        "label": summary["label"],
     })
 
 
@@ -772,7 +951,7 @@ def handle_connect(auth=None):
             register_robot_agent_session(sid)
 
     logger.info("WebSocket client connected.")
-    emit("status_update", simulator.get_status())
+    emit("status_update", _build_enriched_status())
     emit("telemetry_update", simulator.get_telemetry())
     emit("navigation_update", simulator.get_navigation())
     emit("auto_mode_update", simulator.get_auto_mode())
@@ -783,10 +962,13 @@ def handle_connect(auth=None):
 def handle_disconnect():
     """Handles WebSocket client disconnection."""
     sid = getattr(request, "sid", None)
+    removed_agent = False
     if sid:
-        unregister_robot_agent_session(sid)
+        removed_agent = unregister_robot_agent_session(sid)
         with _robot_agents_lock:
             _authenticated_sessions.discard(sid)
+    if removed_agent:
+        socketio.emit("status_update", _build_enriched_status())
     logger.info("WebSocket client disconnected.")
 
 
@@ -813,13 +995,36 @@ def handle_register_robot_agent(data=None):
         emit("registration_error", {"error": "Authentication required", "status": "rejected"})
         return
 
-    register_robot_agent_session(sid)
+    register_robot_agent_session(sid, data)
+    enriched = _build_enriched_status()
     emit("robot_agent_registered", {"status": "registered", "sid": sid, "timestamp": time.time()})
+    socketio.emit("status_update", enriched)
+
+
+@socketio.on("robot_hardware_status")
+def handle_robot_hardware_status(data=None):
+    """Receives periodic or event-driven hardware status telemetry from an authenticated Robot Agent."""
+    sid = getattr(request, "sid", None)
+    if not sid:
+        return
+
+    if not is_session_authenticated(sid):
+        logger.warning(f"Rejected unauthenticated robot_hardware_status update for sid: {sid}")
+        emit("registration_error", {"error": "Authentication required", "status": "rejected"})
+        return
+
+    if not update_robot_agent_status(sid, data):
+        register_robot_agent_session(sid, data)
+
+    socketio.emit("status_update", _build_enriched_status())
 
 
 @socketio.on("ping_server")
 def handle_ping(data):
-    """Responds to client ping with pong and timestamp."""
+    """Responds to client ping with pong and timestamp, updating agent hardware heartbeat if present."""
+    sid = getattr(request, "sid", None)
+    if sid and isinstance(data, dict) and (_HARDWARE_STATUS_KEYS & set(data.keys())):
+        update_robot_agent_status(sid, data)
     emit("pong_server", {"server_time": time.time(), "client_data": data})
 
 

@@ -12,16 +12,17 @@ import {
   Wifi, 
   XCircle 
 } from 'lucide-react';
-import { TelemetryData } from '../types';
+import { RobotStatus, TelemetryData } from '../types';
 import { Card } from '../components/common/Card';
 import { Badge } from '../components/common/Badge';
 import { SimulatedBanner } from '../components/common/SimulatedBanner';
 
 interface SensorsTelemetryPageProps {
   telemetry: TelemetryData | null;
+  status?: RobotStatus | null;
 }
 
-export const SensorsTelemetryPage: React.FC<SensorsTelemetryPageProps> = ({ telemetry }) => {
+export const SensorsTelemetryPage: React.FC<SensorsTelemetryPageProps> = ({ telemetry, status = null }) => {
   const ultrasonic = telemetry?.ultrasonic;
   const imu = telemetry?.imu;
   const battery = telemetry?.battery;
@@ -40,7 +41,7 @@ export const SensorsTelemetryPage: React.FC<SensorsTelemetryPageProps> = ({ tele
 
   return (
     <div className="space-y-6">
-      <SimulatedBanner />
+      <SimulatedBanner status={status} />
 
       {/* Sensor Array Status & Rule 9 Banner */}
       <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex items-start gap-3 shadow-2xs">

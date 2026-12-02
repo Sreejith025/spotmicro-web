@@ -70,6 +70,10 @@ class SocketService {
       this.emitLocal('emergency_stop_triggered', data);
     });
 
+    this.socket.on('emergency_stop_reset', (data) => {
+      this.emitLocal('emergency_stop_reset', data);
+    });
+
     this.socket.on('command_executed', (data) => {
       this.emitLocal('command_executed', data);
     });

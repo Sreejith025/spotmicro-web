@@ -9,13 +9,14 @@ import {
   ShieldCheck, 
   X 
 } from 'lucide-react';
-import { TabType } from '../../types';
+import { getDashboardModeInfo, RobotStatus, TabType } from '../../types';
 
 interface SidebarProps {
   activeTab: TabType;
   onTabChange: (tab: TabType) => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
+  status?: RobotStatus | null;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -23,7 +24,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onTabChange,
   mobileOpen,
   onCloseMobile,
+  status = null,
 }) => {
+  const { hardwareActive, emergencyStop } = getDashboardModeInfo(status);
   const navItems = [
     { id: 'overview' as TabType, label: 'Overview', icon: LayoutDashboard },
     { id: 'control' as TabType, label: 'Manual Control', icon: Gamepad2 },
@@ -113,7 +116,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <span>SAFETY INTERLOCK</span>
             </div>
             <p className="text-[11px] text-slate-500 leading-tight">
-              Hardware servos & PCA9685 disconnected. Pure software simulation mode.
+              {emergencyStop
+                ? 'Emergency Stop engaged. Physical actuators halted in SAFE_IDLE / STOP.'
+                : hardwareActive
+                  ? 'Pi 5 Robot Agent connected & ready. LocalSafetyAuthority & Watchdog active.'
+                  : status?.robot_connected
+                    ? 'Pi 5 Robot Agent connected (hardware inactive). Operating in safe simulation mode.'
+                    : 'Hardware servos & PCA9685 disconnected. Pure software simulation mode.'}
             </p>
           </div>
         </div>
