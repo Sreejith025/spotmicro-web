@@ -2,6 +2,7 @@ import {
   AutoModeStatus, 
   ConfigData, 
   DestinationAutoStatus,
+  LiveVisionFrame,
   LogEntry, 
   NavigationData, 
   RobotStatus, 
@@ -62,6 +63,12 @@ export async function fetchTelemetry(): Promise<TelemetryData> {
 export async function fetchNavigation(): Promise<NavigationData> {
   const res = await fetch(`${API_BASE}/navigation`);
   if (!res.ok) throw new Error('Failed to fetch navigation');
+  return res.json();
+}
+
+export async function fetchLiveVision(): Promise<LiveVisionFrame> {
+  const res = await fetch(`${API_BASE}/vision/live`);
+  if (!res.ok) throw new Error('Failed to fetch live vision frame');
   return res.json();
 }
 

@@ -3,6 +3,7 @@ import {
   AutoModeStatus,
   ConfigData, 
   DestinationAutoStatus,
+  LiveVisionFrame,
   LogEntry, 
   NavigationData, 
   RobotStatus, 
@@ -13,6 +14,7 @@ import {
   fetchAutoMode,
   fetchConfig, 
   fetchDestinationAuto,
+  fetchLiveVision,
   fetchLogs, 
   fetchNavigation, 
   fetchStatus, 
@@ -36,6 +38,7 @@ export function App() {
   const [status, setStatus] = useState<RobotStatus | null>(null);
   const [telemetry, setTelemetry] = useState<TelemetryData | null>(null);
   const [navigation, setNavigation] = useState<NavigationData | null>(null);
+  const [visionFrame, setVisionFrame] = useState<LiveVisionFrame | null>(null);
   const [config, setConfig] = useState<ConfigData | null>(null);
   const [autoMode, setAutoMode] = useState<AutoModeStatus | null>(null);
   const [destinationAuto, setDestinationAuto] = useState<DestinationAutoStatus | null>(null);
@@ -47,10 +50,11 @@ export function App() {
   // Initial data loading
   const loadInitialData = async () => {
     try {
-      const [st, tel, nav, cfg, lg, am, da] = await Promise.all([
+      const [st, tel, nav, vf, cfg, lg, am, da] = await Promise.all([
         fetchStatus().catch(() => null),
         fetchTelemetry().catch(() => null),
         fetchNavigation().catch(() => null),
+        fetchLiveVision().catch(() => null),
         fetchConfig().catch(() => null),
         fetchLogs(50).catch(() => ({ logs: [], total: 0 })),
         fetchAutoMode().catch(() => null),
@@ -60,6 +64,7 @@ export function App() {
       if (st) setStatus(st);
       if (tel) setTelemetry(tel);
       if (nav) setNavigation(nav);
+      if (vf) setVisionFrame({ ...vf, receivedAtMs: Date.now() });
       if (cfg) setConfig(cfg);
       if (lg) setLogs(lg.logs);
       if (am) setAutoMode(am);
@@ -77,6 +82,13 @@ export function App() {
 
     const unsubConn = socketService.on('connection_change', (conn: boolean) => {
       setSocketConnected(conn);
+      if (!conn) {
+        setVisionFrame((prev) =>
+          prev
+            ? { ...prev, camera_live: false, camera_online: false, simulated: true, frame_b64: null }
+            : null
+        );
+      }
     });
 
     const unsubStatus = socketService.on('status_update', (st: RobotStatus) => {
@@ -89,6 +101,10 @@ export function App() {
 
     const unsubNav = socketService.on('navigation_update', (nav: NavigationData) => {
       setNavigation(nav);
+    });
+
+    const unsubVision = socketService.on('vision_frame_update', (vf: LiveVisionFrame) => {
+      setVisionFrame({ ...vf, receivedAtMs: Date.now() });
     });
 
     const unsubEStop = socketService.on('emergency_stop_triggered', () => {
@@ -123,6 +139,7 @@ export function App() {
       unsubStatus();
       unsubTelemetry();
       unsubNav();
+      unsubVision();
       unsubEStop();
       unsubEStopReset();
       unsubCmd();
@@ -208,6 +225,7 @@ export function App() {
               autoMode={autoMode}
               destinationAuto={destinationAuto}
               status={status}
+              visionFrame={visionFrame}
             />
           )}
 

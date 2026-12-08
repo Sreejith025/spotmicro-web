@@ -183,10 +183,68 @@ export interface NavigationData {
   inference_latency_ms: number;
   fps: number;
   camera_online: boolean;
+  camera_live?: boolean;
+  camera_backend?: string | null;
   model_loaded: boolean;
   simulated: boolean;
   label: string;
   timestamp: number;
+}
+
+export interface LiveVisionFrame {
+  camera_live: boolean;
+  camera_online: boolean;
+  simulated: boolean;
+  stale?: boolean;
+  robot_id?: string;
+  frame_b64: string | null;
+  mime_type: string | null;
+  width?: number;
+  height?: number;
+  camera_backend?: string | null;
+  fps?: number;
+  inference_latency_ms?: number;
+  model_loaded?: boolean;
+  detections?: DetectionItem[];
+  decision?: AIDecision | null;
+  reason?: string;
+  timestamp: number;
+  receivedAtMs?: number;
+}
+
+export function getVisionViewState(
+  visionFrame: LiveVisionFrame | null | undefined,
+  nowMs: number = Date.now(),
+  maxAgeMs: number = 6000
+) {
+  const notTimedOut =
+    visionFrame?.receivedAtMs === undefined ||
+    nowMs - visionFrame.receivedAtMs <= maxAgeMs;
+
+  const isLiveCamera = Boolean(
+    visionFrame &&
+      visionFrame.camera_live === true &&
+      visionFrame.camera_online === true &&
+      visionFrame.simulated === false &&
+      visionFrame.stale !== true &&
+      typeof visionFrame.frame_b64 === 'string' &&
+      visionFrame.frame_b64.length > 0 &&
+      notTimedOut
+  );
+
+  const backendTag = (visionFrame?.camera_backend || 'CSI').toUpperCase();
+  const cameraStatusLabel = isLiveCamera
+    ? `LIVE (${backendTag})`
+    : visionFrame?.stale || !notTimedOut
+      ? 'TIMED OUT / STALE'
+      : 'DECOUPLED';
+
+  return {
+    isLiveCamera,
+    modeBadge: isLiveCamera ? 'LIVE CAMERA' : 'SIMULATION',
+    previewBadge: isLiveCamera ? 'LIVE PI CAMERA' : 'SYNTHETIC PREVIEW',
+    cameraStatusLabel,
+  };
 }
 
 export interface LogEntry {

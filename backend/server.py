@@ -250,10 +250,163 @@ def unregister_robot_agent_session(sid: str) -> bool:
 
 
 def clear_connected_robot_agents():
-    """Clears all registered robot agent and auth sessions (for test isolation and teardown)."""
+    """Clears all registered robot agent, auth, and live vision sessions (for test isolation and teardown)."""
     with _robot_agents_lock:
         _connected_robot_agents.clear()
         _authenticated_sessions.clear()
+    clear_live_vision_frame()
+
+
+# ---------------------------------------------------------------------------
+# Live Camera Vision Frame Registry
+# ---------------------------------------------------------------------------
+CAMERA_FRAME_TTL_S = 5.0
+MAX_CAMERA_FRAME_B64_CHARS = 700_000
+_live_vision_lock = threading.Lock()
+_live_vision_frame: Dict[str, Any] | None = None
+_last_vision_broadcast_live: bool = False
+
+
+def clear_live_vision_frame():
+    """Clears stored live camera frame (on agent disconnect or test teardown)."""
+    global _live_vision_frame, _last_vision_broadcast_live
+    with _live_vision_lock:
+        _live_vision_frame = None
+        _last_vision_broadcast_live = False
+
+
+def update_live_vision_frame(sid: str, data: Any) -> tuple[bool, str]:
+    """
+    Validates and stores a live camera frame from an authenticated Robot Agent.
+    Synthetic frames (simulated=True) are stored transparently as simulated=True
+    and are NEVER marked camera_live=True or simulated=False.
+    """
+    global _live_vision_frame, _last_vision_broadcast_live
+
+    if not isinstance(data, dict):
+        return False, "Invalid camera frame payload"
+
+    frame_b64 = data.get("frame_b64")
+    if not isinstance(frame_b64, str) or not frame_b64.strip():
+        return False, "Missing frame_b64"
+    frame_b64 = frame_b64.strip()
+    if len(frame_b64) > MAX_CAMERA_FRAME_B64_CHARS:
+        return False, "Frame payload exceeds max allowed size"
+
+    mime_type = str(data.get("mime_type") or "image/jpeg").strip().lower()
+    if mime_type != "image/jpeg":
+        return False, f"Unsupported mime_type: {mime_type}"
+
+    # Fail closed: treat missing/non-False simulated flag as simulated=True
+    is_simulated = data.get("simulated") is not False
+
+    raw_dets = data.get("detections")
+    sanitized_dets: list[Dict[str, Any]] = []
+    if isinstance(raw_dets, list):
+        for item in raw_dets[:20]:
+            if not isinstance(item, dict):
+                continue
+            bbox = item.get("bbox")
+            if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
+                try:
+                    sanitized_dets.append({
+                        "class": str(item.get("class", "object"))[:32],
+                        "confidence": float(item.get("confidence", 0.0)),
+                        "bbox": [float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3])],
+                    })
+                except (TypeError, ValueError):
+                    continue
+
+    raw_decision = data.get("decision")
+    sanitized_decision: Dict[str, Any] | None = None
+    if isinstance(raw_decision, dict) and isinstance(raw_decision.get("command"), str):
+        sanitized_decision = {
+            "command": raw_decision["command"].strip()[:32],
+            "reason": str(raw_decision.get("reason", ""))[:200],
+            "sub_action": raw_decision.get("sub_action"),
+            "timestamp": float(raw_decision.get("timestamp", time.time())),
+        }
+
+    now = time.time()
+    entry: Dict[str, Any] = {
+        "sid": sid,
+        "robot_id": str(data.get("robot_id") or "pi5")[:32],
+        "frame_b64": frame_b64,
+        "mime_type": "image/jpeg",
+        "width": int(data.get("width") or 640),
+        "height": int(data.get("height") or 480),
+        "simulated": is_simulated,
+        "camera_backend": str(data.get("camera_backend") or ("synthetic" if is_simulated else "camera"))[:32],
+        "fps": float(data.get("fps") or 0.0),
+        "inference_latency_ms": float(data.get("inference_latency_ms") or 0.0),
+        "model_loaded": data.get("model_loaded") is True,
+        "detections": sanitized_dets,
+        "decision": sanitized_decision,
+        "timestamp": float(data.get("timestamp") or now),
+        "received_at": now,
+    }
+
+    with _live_vision_lock:
+        _live_vision_frame = entry
+        _last_vision_broadcast_live = not is_simulated
+    return True, "ok"
+
+
+def get_live_vision_state(frame_ttl_s: float = CAMERA_FRAME_TTL_S) -> Dict[str, Any]:
+    """
+    Returns live camera frame snapshot if a Robot Agent is connected and a fresh
+    frame arrived within `frame_ttl_s`. Never marks synthetic or stale frames as live.
+    """
+    robot_online = is_robot_agent_connected()
+    with _live_vision_lock:
+        entry = dict(_live_vision_frame) if _live_vision_frame is not None else None
+
+    if not robot_online or entry is None:
+        return {
+            "camera_live": False,
+            "camera_online": False,
+            "simulated": True,
+            "stale": False,
+            "frame_b64": None,
+            "mime_type": None,
+            "camera_backend": None,
+            "reason": "Robot agent disconnected" if not robot_online else "No live camera stream active",
+            "timestamp": time.time(),
+        }
+
+    age_s = time.time() - float(entry.get("received_at", 0.0))
+    if age_s > float(frame_ttl_s):
+        return {
+            "camera_live": False,
+            "camera_online": False,
+            "simulated": True,
+            "stale": True,
+            "frame_b64": None,
+            "mime_type": None,
+            "camera_backend": entry.get("camera_backend"),
+            "reason": f"Live camera frame timed out ({age_s:.1f}s > {frame_ttl_s:.1f}s)",
+            "timestamp": time.time(),
+        }
+
+    is_simulated = bool(entry.get("simulated", True))
+    return {
+        "camera_live": not is_simulated,
+        "camera_online": True,
+        "simulated": is_simulated,
+        "stale": False,
+        "robot_id": entry.get("robot_id", "pi5"),
+        "frame_b64": entry.get("frame_b64"),
+        "mime_type": entry.get("mime_type", "image/jpeg"),
+        "width": entry.get("width", 640),
+        "height": entry.get("height", 480),
+        "camera_backend": entry.get("camera_backend"),
+        "fps": entry.get("fps", 0.0),
+        "inference_latency_ms": entry.get("inference_latency_ms", 0.0),
+        "model_loaded": entry.get("model_loaded", False),
+        "detections": entry.get("detections", []),
+        "decision": entry.get("decision"),
+        "timestamp": entry.get("timestamp", time.time()),
+    }
 
 
 def get_robot_hardware_summary() -> Dict[str, Any]:
@@ -337,6 +490,7 @@ def _build_enriched_status() -> Dict[str, Any]:
 
 def _background_telemetry_worker():
     """Periodically broadcasts fresh telemetry to connected WebSocket clients."""
+    global _last_vision_broadcast_live
     while True:
         time.sleep(1.0)
         try:
@@ -351,6 +505,17 @@ def _background_telemetry_worker():
                 socketio.emit("navigation_update", navigation)
                 socketio.emit("auto_mode_update", auto_mode)
                 socketio.emit("destination_auto_update", simulator.get_destination_auto())
+
+                vision = get_live_vision_state()
+                with _live_vision_lock:
+                    prev_live = _last_vision_broadcast_live
+                    if prev_live and not vision["camera_live"]:
+                        _last_vision_broadcast_live = False
+                        should_emit_offline = True
+                    else:
+                        should_emit_offline = False
+                if should_emit_offline:
+                    socketio.emit("vision_frame_update", vision)
         except Exception as e:
             logger.debug(f"Telemetry broadcast tick: {e}")
 
@@ -400,7 +565,26 @@ def get_telemetry():
 @app.route("/api/navigation", methods=["GET"])
 def get_navigation():
     """Returns AI perception, detections, and current navigation decision."""
-    return jsonify(simulator.get_navigation())
+    vision = get_live_vision_state()
+    nav = simulator.get_navigation()
+    nav["camera_live"] = vision["camera_live"]
+    nav["camera_backend"] = vision.get("camera_backend")
+    if vision["camera_live"] and not vision["simulated"] and vision.get("decision"):
+        nav["decision"] = vision["decision"]
+        nav["detections"] = vision.get("detections", [])
+        nav["fps"] = vision.get("fps", nav.get("fps", 0.0))
+        nav["inference_latency_ms"] = vision.get("inference_latency_ms", nav.get("inference_latency_ms", 0.0))
+        nav["camera_online"] = True
+        nav["model_loaded"] = vision.get("model_loaded", False)
+        nav["simulated"] = False
+        nav["label"] = "LIVE PI CAMERA"
+    return jsonify(nav)
+
+
+@app.route("/api/vision/live", methods=["GET"])
+def get_live_vision():
+    """Returns latest authenticated Raspberry Pi camera frame & perception state."""
+    return jsonify(get_live_vision_state())
 
 
 @app.route("/api/commands", methods=["POST"])
@@ -956,6 +1140,7 @@ def handle_connect(auth=None):
     emit("navigation_update", simulator.get_navigation())
     emit("auto_mode_update", simulator.get_auto_mode())
     emit("destination_auto_update", simulator.get_destination_auto())
+    emit("vision_frame_update", get_live_vision_state())
 
 
 @socketio.on("disconnect")
@@ -968,7 +1153,10 @@ def handle_disconnect():
         with _robot_agents_lock:
             _authenticated_sessions.discard(sid)
     if removed_agent:
+        if not is_robot_agent_connected():
+            clear_live_vision_frame()
         socketio.emit("status_update", _build_enriched_status())
+        socketio.emit("vision_frame_update", get_live_vision_state())
     logger.info("WebSocket client disconnected.")
 
 
@@ -1017,6 +1205,29 @@ def handle_robot_hardware_status(data=None):
         register_robot_agent_session(sid, data)
 
     socketio.emit("status_update", _build_enriched_status())
+
+
+@socketio.on("robot_camera_frame")
+def handle_robot_camera_frame(data=None):
+    """Receives throttled JPEG camera frames and perception from an authenticated Robot Agent."""
+    sid = getattr(request, "sid", None)
+    if not sid:
+        return
+
+    if not is_session_authenticated(sid):
+        logger.warning(f"Rejected unauthenticated robot_camera_frame for sid: {sid}")
+        emit("registration_error", {"error": "Authentication required", "status": "rejected"})
+        return
+
+    if not is_robot_agent_connected():
+        register_robot_agent_session(sid)
+
+    ok, err = update_live_vision_frame(sid, data)
+    if not ok:
+        logger.debug(f"Rejected malformed camera frame from sid {sid}: {err}")
+        return
+
+    socketio.emit("vision_frame_update", get_live_vision_state())
 
 
 @socketio.on("ping_server")

@@ -66,6 +66,10 @@ class SocketService {
       this.emitLocal('navigation_update', data);
     });
 
+    this.socket.on('vision_frame_update', (data) => {
+      this.emitLocal('vision_frame_update', data);
+    });
+
     this.socket.on('emergency_stop_triggered', (data) => {
       this.emitLocal('emergency_stop_triggered', data);
     });

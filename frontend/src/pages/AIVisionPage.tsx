@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { 
   AlertCircle, 
   Camera, 
@@ -12,7 +12,14 @@ import {
   ShieldAlert, 
   Zap 
 } from 'lucide-react';
-import { AutoModeStatus, DestinationAutoStatus, NavigationData, RobotStatus } from '../types';
+import {
+  AutoModeStatus,
+  DestinationAutoStatus,
+  getVisionViewState,
+  LiveVisionFrame,
+  NavigationData,
+  RobotStatus,
+} from '../types';
 import { Card } from '../components/common/Card';
 import { Badge } from '../components/common/Badge';
 import { SimulatedBanner } from '../components/common/SimulatedBanner';
@@ -22,16 +29,57 @@ interface AIVisionPageProps {
   autoMode?: AutoModeStatus | null;
   destinationAuto?: DestinationAutoStatus | null;
   status?: RobotStatus | null;
+  visionFrame?: LiveVisionFrame | null;
 }
 
-export const AIVisionPage: React.FC<AIVisionPageProps> = ({ navigation, autoMode, destinationAuto, status = null }) => {
+export const AIVisionPage: React.FC<AIVisionPageProps> = ({
+  navigation,
+  autoMode,
+  destinationAuto,
+  status = null,
+  visionFrame = null,
+}) => {
   const [streamOnline, setStreamOnline] = useState(true);
-  const isAIDetecting = autoMode?.ai_detection || destinationAuto?.state === 'NAVIGATING' || destinationAuto?.state === 'OBSTACLE_AVOIDANCE';
-  const decision = navigation?.decision?.command ?? 'STOP';
-  const reason = navigation?.decision?.reason ?? 'No decision emitted';
-  const detections = navigation?.detections ?? [];
-  const fps = navigation?.fps ?? 28.0;
-  const latency = navigation?.inference_latency_ms ?? 21.5;
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (!visionFrame?.camera_live) return;
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [visionFrame?.camera_live, visionFrame?.receivedAtMs]);
+
+  const { isLiveCamera, modeBadge, previewBadge, cameraStatusLabel } = getVisionViewState(
+    visionFrame,
+    nowMs
+  );
+
+  const isAIDetecting =
+    (isLiveCamera && Boolean(visionFrame?.model_loaded)) ||
+    autoMode?.ai_detection ||
+    destinationAuto?.state === 'NAVIGATING' ||
+    destinationAuto?.state === 'OBSTACLE_AVOIDANCE';
+
+  const decision =
+    isLiveCamera && visionFrame?.decision
+      ? visionFrame.decision.command
+      : isLiveCamera
+        ? 'LIVE STREAM'
+        : (navigation?.decision?.command ?? 'STOP');
+  const reason =
+    isLiveCamera && visionFrame?.decision
+      ? visionFrame.decision.reason
+      : isLiveCamera
+        ? visionFrame?.model_loaded
+          ? 'Live Raspberry Pi camera perception active.'
+          : 'Live Raspberry Pi camera stream active (YOLO inference standby).'
+        : (navigation?.decision?.reason ?? 'No decision emitted');
+  const detections = isLiveCamera
+    ? (visionFrame?.detections ?? [])
+    : (navigation?.detections ?? []);
+  const fps = isLiveCamera ? (visionFrame?.fps ?? 5.0) : (navigation?.fps ?? 28.0);
+  const latency = isLiveCamera
+    ? (visionFrame?.inference_latency_ms ?? 0.0)
+    : (navigation?.inference_latency_ms ?? 21.5);
 
   // Known YOLO11n class constraints
   const classNotes: Record<string, string> = {
@@ -54,7 +102,9 @@ export const AIVisionPage: React.FC<AIVisionPageProps> = ({ navigation, autoMode
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-bold text-slate-800 uppercase tracking-wide">PERCEPTION MODE:</span>
-              <Badge variant="teal" className="text-[10px]">SIMULATION</Badge>
+              <Badge variant={isLiveCamera ? 'green' : 'teal'} className="text-[10px]">
+                {modeBadge}
+              </Badge>
               <span className="text-slate-400">|</span>
               <span className="text-slate-600">AI Detection:</span>
               <Badge variant={isAIDetecting ? 'green' : 'slate'} pulse={Boolean(isAIDetecting)} className="text-[10px]">
@@ -62,31 +112,44 @@ export const AIVisionPage: React.FC<AIVisionPageProps> = ({ navigation, autoMode
               </Badge>
             </div>
             <p className="text-[11px] text-slate-500 mt-1">
-              Cloud deployment (Vercel / Render) operates with deterministic simulated vision. Physical Raspberry Pi camera streaming connects in Stage 4.
+              {isLiveCamera
+                ? `Receiving authenticated live frames from Raspberry Pi camera (${visionFrame?.camera_backend ?? 'picamera2'}).`
+                : 'Live Pi camera stream is unavailable. Displaying deterministic simulated preview only.'}
             </p>
           </div>
         </div>
         <div className="text-[10px] text-slate-400 bg-white border border-slate-200 px-2.5 py-1 rounded-md uppercase self-stretch sm:self-auto text-center shrink-0">
-          Hardware Camera: <strong className="text-fiery-rust">DECOUPLED</strong>
+          Hardware Camera:{' '}
+          <strong className={isLiveCamera ? 'text-emerald-700' : 'text-fiery-rust'}>
+            {cameraStatusLabel}
+          </strong>
         </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Left 2 Cols: Synthetic Camera Feed & HUD Overlay */}
+        {/* Left 2 Cols: Camera Stream & HUD Overlay */}
         <div className="lg:col-span-2 space-y-4">
           <Card
-            title="Synthetic Camera Stream & Perception HUD"
-            subtitle="YOLO11n Nano Object Detection (Simulated Preview)"
+            title={
+              isLiveCamera
+                ? 'Live Raspberry Pi Camera Stream & Perception HUD'
+                : 'Synthetic Camera Stream & Perception HUD'
+            }
+            subtitle={
+              isLiveCamera
+                ? `Authenticated Pi Camera Feed (${(visionFrame?.camera_backend ?? 'csi').toUpperCase()})`
+                : 'YOLO11n Nano Object Detection (Simulated Preview)'
+            }
             action={
               <div className="flex items-center gap-2">
                 <button
                   onClick={() => setStreamOnline(!streamOnline)}
                   className="px-2.5 py-1 rounded bg-slate-100 hover:bg-slate-200 text-[10px] font-mono text-slate-700 border border-slate-300 transition"
                 >
-                  {streamOnline ? 'SIMULATE DISCONNECT' : 'RECONNECT STREAM'}
+                  {streamOnline ? 'PAUSE VIEW' : 'RESUME VIEW'}
                 </button>
-                <Badge variant={streamOnline ? 'green' : 'red'}>
-                  {streamOnline ? 'STREAM ACTIVE' : 'DISCONNECTED'}
+                <Badge variant={streamOnline && isLiveCamera ? 'green' : streamOnline ? 'amber' : 'red'}>
+                  {!streamOnline ? 'PAUSED' : isLiveCamera ? 'LIVE STREAM' : 'SIMULATED STREAM'}
                 </Badge>
               </div>
             }
@@ -95,15 +158,25 @@ export const AIVisionPage: React.FC<AIVisionPageProps> = ({ navigation, autoMode
             <div className="relative aspect-video rounded-xl bg-slate-950 border border-slate-300 overflow-hidden flex items-center justify-center select-none shadow-xs">
               {streamOnline ? (
                 <>
-                  {/* Synthetic Hallway Background Graphic */}
-                  <div className="absolute inset-0 bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 opacity-90" />
-                  
-                  {/* Perspective Hallway Lines in fiery teal */}
-                  <svg className="absolute inset-0 w-full h-full pointer-events-none opacity-30">
-                    <line x1="0" y1="100%" x2="35%" y2="45%" stroke="#0f4c5c" strokeWidth="2" />
-                    <line x1="100%" y1="100%" x2="65%" y2="45%" stroke="#0f4c5c" strokeWidth="2" />
-                    <line x1="35%" y1="45%" x2="65%" y2="45%" stroke="#0f4c5c" strokeWidth="2" />
-                  </svg>
+                  {isLiveCamera && visionFrame?.frame_b64 ? (
+                    <img
+                      src={`data:${visionFrame.mime_type || 'image/jpeg'};base64,${visionFrame.frame_b64}`}
+                      alt="SpotMicro Live Raspberry Pi Camera Feed"
+                      className="absolute inset-0 w-full h-full object-contain bg-black"
+                    />
+                  ) : (
+                    <>
+                      {/* Synthetic Hallway Background Graphic */}
+                      <div className="absolute inset-0 bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 opacity-90" />
+
+                      {/* Perspective Hallway Lines in fiery teal */}
+                      <svg className="absolute inset-0 w-full h-full pointer-events-none opacity-30">
+                        <line x1="0" y1="100%" x2="35%" y2="45%" stroke="#0f4c5c" strokeWidth="2" />
+                        <line x1="100%" y1="100%" x2="65%" y2="45%" stroke="#0f4c5c" strokeWidth="2" />
+                        <line x1="35%" y1="45%" x2="65%" y2="45%" stroke="#0f4c5c" strokeWidth="2" />
+                      </svg>
+                    </>
+                  )}
 
                   {/* Central Navigation Corridor Guides (corridor_x_min = 0.25, max = 0.75) */}
                   <div className="absolute top-0 bottom-0 left-[25%] w-[1px] border-l border-dashed border-fiery-amber/70" />
@@ -151,8 +224,8 @@ export const AIVisionPage: React.FC<AIVisionPageProps> = ({ navigation, autoMode
                       }`}>
                         {decision}
                       </div>
-                      <Badge variant="amber" className="text-[9px]">
-                        SYNTHETIC PREVIEW
+                      <Badge variant={isLiveCamera ? 'green' : 'amber'} className="text-[9px]">
+                        {previewBadge}
                       </Badge>
                     </div>
 
