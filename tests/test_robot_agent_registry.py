@@ -36,6 +36,8 @@ try:
         app,
         clear_connected_robot_agents,
         get_connected_robot_agent_count,
+        get_live_vision_state,
+        handle_robot_camera_frame,
         is_robot_agent_connected,
         is_session_authenticated,
         rate_limiter,
@@ -49,6 +51,8 @@ except ImportError:
         app,
         clear_connected_robot_agents,
         get_connected_robot_agent_count,
+        get_live_vision_state,
+        handle_robot_camera_frame,
         is_robot_agent_connected,
         is_session_authenticated,
         rate_limiter,
@@ -462,12 +466,19 @@ class TestRobotAgentSessionRegistry(unittest.TestCase):
         self.assertFalse(is_robot_agent_connected())
 
     def test_24_live_camera_frame_broadcast_and_disconnect_cleanup(self):
-        """24. Authenticated robot_camera_frame updates /api/vision/live & /api/navigation and clears on disconnect."""
+        """24. Authenticated binary robot_camera_frame updates /api/vision/live & /api/navigation and clears on disconnect."""
         import base64
-        sample_jpeg = base64.b64encode(b"\xff\xd8\xff\xd9").decode("ascii")
+        sample_jpeg_bytes = b"\xff\xd8\xff\xe0\x00\x10JFIF"
+        sample_jpeg_b64 = base64.b64encode(sample_jpeg_bytes).decode("ascii")
+
+        # Unauthenticated /api/vision/live must fail closed (401)
+        unauth_resp = self.client.get("/api/vision/live")
+        self.assertEqual(unauth_resp.status_code, 401)
 
         # Initially unavailable -> simulated
-        v0 = self.client.get("/api/vision/live").get_json()
+        v0_resp = self.client.get("/api/vision/live", headers=self.auth_headers)
+        self.assertEqual(v0_resp.status_code, 200)
+        v0 = v0_resp.get_json()
         self.assertFalse(v0["camera_live"])
         self.assertTrue(v0["simulated"])
 
@@ -480,7 +491,7 @@ class TestRobotAgentSessionRegistry(unittest.TestCase):
             dash_sio.get_received()
             agent_sio.emit("robot_camera_frame", {
                 "robot_id": "pi5",
-                "frame_b64": sample_jpeg,
+                "frame_jpeg": sample_jpeg_bytes,
                 "mime_type": "image/jpeg",
                 "width": 320,
                 "height": 240,
@@ -493,10 +504,10 @@ class TestRobotAgentSessionRegistry(unittest.TestCase):
                 "decision": {"command": "STOP", "reason": "Person ahead", "sub_action": None, "timestamp": time.time()},
             })
 
-            v1 = self.client.get("/api/vision/live").get_json()
+            v1 = self.client.get("/api/vision/live", headers=self.auth_headers).get_json()
             self.assertTrue(v1["camera_live"])
             self.assertFalse(v1["simulated"])
-            self.assertEqual(v1["frame_b64"], sample_jpeg)
+            self.assertEqual(v1["frame_b64"], sample_jpeg_b64)
             self.assertEqual(v1["camera_backend"], "picamera2")
 
             nav1 = self.client.get("/api/navigation").get_json()
@@ -509,10 +520,11 @@ class TestRobotAgentSessionRegistry(unittest.TestCase):
             self.assertGreaterEqual(len(events), 1)
             self.assertTrue(events[-1]["args"][0]["camera_live"])
             self.assertFalse(events[-1]["args"][0]["simulated"])
+            self.assertEqual(events[-1]["args"][0]["frame_b64"], sample_jpeg_b64)
 
             # Disconnect immediately clears live frame and reverts to simulated
             agent_sio.disconnect()
-            v2 = self.client.get("/api/vision/live").get_json()
+            v2 = self.client.get("/api/vision/live", headers=self.auth_headers).get_json()
             self.assertFalse(v2["camera_live"])
             self.assertTrue(v2["simulated"])
             self.assertIsNone(v2["frame_b64"])
@@ -522,34 +534,39 @@ class TestRobotAgentSessionRegistry(unittest.TestCase):
             if dash_sio.is_connected():
                 dash_sio.disconnect()
 
-    def test_25_camera_frame_timeout_and_synthetic_never_promoted(self):
-        """25. Stale frames time out safely and synthetic frames never become camera_live=True."""
-        import base64
-        try:
-            from web.backend.server import get_live_vision_state
-        except ImportError:
-            from backend.server import get_live_vision_state
-
-        sample_jpeg = base64.b64encode(b"\xff\xd8\xff\xd9").decode("ascii")
+    def test_25_camera_frame_timeout_malformed_and_synthetic_never_promoted(self):
+        """25. Stale frames time out safely, malformed JPEGs are ignored, and synthetic stays simulated."""
+        sample_jpeg_bytes = b"\xff\xd8\xff\xd9"
         agent_sio = socketio.test_client(
             app,
             auth={"token": TEST_OPERATOR_TOKEN, "client_type": "robot_agent"},
         )
         try:
+            # Malformed / non-JPEG bytes must be rejected
+            agent_sio.emit("robot_camera_frame", {
+                "frame_jpeg": b"NOT_A_JPEG_HEADER",
+                "mime_type": "image/jpeg",
+                "simulated": False,
+                "camera_backend": "picamera2",
+            })
+            v_bad = self.client.get("/api/vision/live", headers=self.auth_headers).get_json()
+            self.assertFalse(v_bad["camera_live"])
+            self.assertIsNone(v_bad["frame_b64"])
+
             # Synthetic frame must stay simulated=True, camera_live=False
             agent_sio.emit("robot_camera_frame", {
-                "frame_b64": sample_jpeg,
+                "frame_jpeg": sample_jpeg_bytes,
                 "mime_type": "image/jpeg",
                 "simulated": True,
                 "camera_backend": "synthetic",
             })
-            v_syn = self.client.get("/api/vision/live").get_json()
+            v_syn = self.client.get("/api/vision/live", headers=self.auth_headers).get_json()
             self.assertFalse(v_syn["camera_live"])
             self.assertTrue(v_syn["simulated"])
 
             # Real frame expires cleanly when TTL elapses
             agent_sio.emit("robot_camera_frame", {
-                "frame_b64": sample_jpeg,
+                "frame_jpeg": sample_jpeg_bytes,
                 "mime_type": "image/jpeg",
                 "simulated": False,
                 "camera_backend": "picamera2",
@@ -565,13 +582,27 @@ class TestRobotAgentSessionRegistry(unittest.TestCase):
 
     def test_26_unauthenticated_robot_camera_frame_rejected(self):
         """26. Unauthenticated session cannot inject robot_camera_frame."""
-        try:
-            from web.backend.server import handle_robot_camera_frame, get_live_vision_state
-        except ImportError:
-            from backend.server import handle_robot_camera_frame, get_live_vision_state
+        from unittest.mock import patch
 
         clear_connected_robot_agents()
         self.assertFalse(is_session_authenticated("unauth-cam-sid"))
+
+        mod_name = handle_robot_camera_frame.__module__
+        with (
+            app.test_request_context("/"),
+            patch(f"{mod_name}.request") as mock_req,
+            patch(f"{mod_name}.emit") as mock_emit,
+        ):
+            mock_req.sid = "unauth-cam-sid"
+            mock_req.namespace = "/"
+            handle_robot_camera_frame({
+                "frame_jpeg": b"\xff\xd8\xff\xd9",
+                "simulated": False,
+                "camera_backend": "picamera2",
+            })
+            mock_emit.assert_called_once()
+            self.assertEqual(mock_emit.call_args.args[0], "registration_error")
+
         self.assertFalse(get_live_vision_state()["camera_live"])
 
 

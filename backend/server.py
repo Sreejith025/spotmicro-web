@@ -15,6 +15,8 @@ SAFETY CONSTRAINTS:
 
 from __future__ import annotations
 
+import base64
+import binascii
 import logging
 import os
 import sys
@@ -145,11 +147,14 @@ _HARDWARE_STATUS_KEYS = frozenset({
     "safety_state",
     "emergency_stop",
     "watchdog_stale",
+    "camera_enabled",
+    "camera_online",
+    "camera_status",
 })
 
 
 def _sanitize_robot_status(data: Any, existing: Dict[str, Any] | None = None) -> Dict[str, Any]:
-    """Extracts sanitized non-secret hardware/safety state from a robot agent payload."""
+    """Extracts sanitized non-secret hardware/safety/camera state from a robot agent payload."""
     base: Dict[str, Any] = dict(existing) if existing else {
         "robot_id": "pi5",
         "connected": True,
@@ -159,6 +164,9 @@ def _sanitize_robot_status(data: Any, existing: Dict[str, Any] | None = None) ->
         "safety_state": "SAFE",
         "emergency_stop": False,
         "watchdog_stale": False,
+        "camera_enabled": False,
+        "camera_online": False,
+        "camera_status": "SIMULATED",
     }
     if isinstance(data, dict):
         if isinstance(data.get("robot_id"), str) and data["robot_id"].strip():
@@ -166,7 +174,15 @@ def _sanitize_robot_status(data: Any, existing: Dict[str, Any] | None = None) ->
         elif isinstance(data.get("agent"), str) and data["agent"].strip():
             base["robot_id"] = data["agent"].strip()[:32]
 
-        for flag in ("hardware_enabled", "hardware_ready", "hardware_active", "emergency_stop", "watchdog_stale"):
+        for flag in (
+            "hardware_enabled",
+            "hardware_ready",
+            "hardware_active",
+            "emergency_stop",
+            "watchdog_stale",
+            "camera_enabled",
+            "camera_online",
+        ):
             if flag in data:
                 base[flag] = data.get(flag) is True
 
@@ -174,6 +190,11 @@ def _sanitize_robot_status(data: Any, existing: Dict[str, Any] | None = None) ->
             raw_state = data["safety_state"].strip().upper()
             if raw_state in ("SAFE", "ESTOP", "STALE", "DISCONNECTED", "UNSAFE", "SAFE_IDLE"):
                 base["safety_state"] = raw_state
+
+        if "camera_status" in data and isinstance(data.get("camera_status"), str):
+            raw_cam = data["camera_status"].strip().upper()
+            if raw_cam in ("LIVE", "CONNECTING", "OFFLINE", "SIMULATED"):
+                base["camera_status"] = raw_cam
 
     # Fail-closed runtime recomputation
     if base["emergency_stop"]:
@@ -261,6 +282,7 @@ def clear_connected_robot_agents():
 # Live Camera Vision Frame Registry
 # ---------------------------------------------------------------------------
 CAMERA_FRAME_TTL_S = 5.0
+MAX_CAMERA_FRAME_BYTES = 500_000
 MAX_CAMERA_FRAME_B64_CHARS = 700_000
 _live_vision_lock = threading.Lock()
 _live_vision_frame: Dict[str, Any] | None = None
@@ -277,25 +299,44 @@ def clear_live_vision_frame():
 
 def update_live_vision_frame(sid: str, data: Any) -> tuple[bool, str]:
     """
-    Validates and stores a live camera frame from an authenticated Robot Agent.
-    Synthetic frames (simulated=True) are stored transparently as simulated=True
-    and are NEVER marked camera_live=True or simulated=False.
+    Validates and stores a live camera frame (binary JPEG bytes preferred, or base64 JPEG)
+    from an authenticated Robot Agent. Synthetic frames (simulated=True) are stored
+    transparently as simulated=True and are NEVER marked camera_live=True or simulated=False.
     """
     global _live_vision_frame, _last_vision_broadcast_live
 
     if not isinstance(data, dict):
         return False, "Invalid camera frame payload"
 
-    frame_b64 = data.get("frame_b64")
-    if not isinstance(frame_b64, str) or not frame_b64.strip():
-        return False, "Missing frame_b64"
-    frame_b64 = frame_b64.strip()
-    if len(frame_b64) > MAX_CAMERA_FRAME_B64_CHARS:
-        return False, "Frame payload exceeds max allowed size"
-
     mime_type = str(data.get("mime_type") or "image/jpeg").strip().lower()
     if mime_type != "image/jpeg":
         return False, f"Unsupported mime_type: {mime_type}"
+
+    raw_binary = data.get("frame_jpeg")
+    frame_b64: str | None = None
+    if isinstance(raw_binary, (bytes, bytearray, memoryview)):
+        raw_bytes = bytes(raw_binary)
+        if not raw_bytes:
+            return False, "Empty frame_jpeg payload"
+        if len(raw_bytes) > MAX_CAMERA_FRAME_BYTES:
+            return False, "Binary frame payload exceeds max allowed size"
+        if not raw_bytes.startswith(b"\xff\xd8"):
+            return False, "Invalid JPEG header in frame_jpeg"
+        frame_b64 = base64.b64encode(raw_bytes).decode("ascii")
+    else:
+        raw_b64 = data.get("frame_b64")
+        if not isinstance(raw_b64, str) or not raw_b64.strip():
+            return False, "Missing frame_jpeg or frame_b64"
+        candidate_b64 = raw_b64.strip()
+        if len(candidate_b64) > MAX_CAMERA_FRAME_B64_CHARS:
+            return False, "Frame payload exceeds max allowed size"
+        try:
+            decoded = base64.b64decode(candidate_b64, validate=True)
+        except (binascii.Error, ValueError):
+            return False, "Malformed base64 in frame_b64"
+        if not decoded.startswith(b"\xff\xd8"):
+            return False, "Invalid JPEG header in frame_b64"
+        frame_b64 = candidate_b64
 
     # Fail closed: treat missing/non-False simulated flag as simulated=True
     is_simulated = data.get("simulated") is not False
@@ -426,6 +467,9 @@ def get_robot_hardware_summary() -> Dict[str, Any]:
                 "hardware_active": False,
                 "safety_state": "ESTOP" if backend_estop else "DISCONNECTED",
                 "emergency_stop": backend_estop,
+                "camera_enabled": False,
+                "camera_online": False,
+                "camera_status": "OFFLINE",
                 "mode": "simulation",
                 "simulated": True,
                 "label": "SIMULATED / DEMO",
@@ -461,6 +505,9 @@ def get_robot_hardware_summary() -> Dict[str, Any]:
             "hardware_active": hw_active,
             "safety_state": safety_state,
             "emergency_stop": agent_estop,
+            "camera_enabled": bool(primary.get("camera_enabled", False)),
+            "camera_online": bool(primary.get("camera_online", False)),
+            "camera_status": str(primary.get("camera_status", "SIMULATED")),
             "mode": mode,
             "simulated": not hw_active,
             "label": "HARDWARE CONNECTED" if hw_active else "SIMULATED / DEMO",
@@ -478,10 +525,31 @@ def _build_enriched_status() -> Dict[str, Any]:
     st["hardware_active"] = summary["hardware_active"]
     st["safety_state"] = summary["safety_state"]
     st["emergency_stop"] = bool(st.get("emergency_stop")) or summary["emergency_stop"]
+    st["camera_enabled"] = summary["camera_enabled"]
+    st["camera_online"] = summary["camera_online"]
+    st["camera_status"] = summary["camera_status"]
     st["mode"] = summary["mode"]
     st["simulated"] = summary["simulated"]
     st["label"] = summary["label"]
     return st
+
+
+def _build_navigation_payload() -> Dict[str, Any]:
+    """Builds AI perception payload without ever leaking raw camera frame bytes."""
+    vision = get_live_vision_state()
+    nav = simulator.get_navigation()
+    nav["camera_live"] = vision["camera_live"]
+    nav["camera_backend"] = vision.get("camera_backend")
+    if vision["camera_live"] and not vision["simulated"] and vision.get("decision"):
+        nav["decision"] = vision["decision"]
+        nav["detections"] = vision.get("detections", [])
+        nav["fps"] = vision.get("fps", nav.get("fps", 0.0))
+        nav["inference_latency_ms"] = vision.get("inference_latency_ms", nav.get("inference_latency_ms", 0.0))
+        nav["camera_online"] = True
+        nav["model_loaded"] = vision.get("model_loaded", False)
+        nav["simulated"] = False
+        nav["label"] = "LIVE PI CAMERA"
+    return nav
 
 
 # ---------------------------------------------------------------------------
@@ -497,7 +565,7 @@ def _background_telemetry_worker():
             with app.app_context():
                 status = _build_enriched_status()
                 telemetry = simulator.get_telemetry()
-                navigation = simulator.get_navigation()
+                navigation = _build_navigation_payload()
                 auto_mode = simulator.get_auto_mode()
 
                 socketio.emit("telemetry_update", telemetry)
@@ -565,23 +633,11 @@ def get_telemetry():
 @app.route("/api/navigation", methods=["GET"])
 def get_navigation():
     """Returns AI perception, detections, and current navigation decision."""
-    vision = get_live_vision_state()
-    nav = simulator.get_navigation()
-    nav["camera_live"] = vision["camera_live"]
-    nav["camera_backend"] = vision.get("camera_backend")
-    if vision["camera_live"] and not vision["simulated"] and vision.get("decision"):
-        nav["decision"] = vision["decision"]
-        nav["detections"] = vision.get("detections", [])
-        nav["fps"] = vision.get("fps", nav.get("fps", 0.0))
-        nav["inference_latency_ms"] = vision.get("inference_latency_ms", nav.get("inference_latency_ms", 0.0))
-        nav["camera_online"] = True
-        nav["model_loaded"] = vision.get("model_loaded", False)
-        nav["simulated"] = False
-        nav["label"] = "LIVE PI CAMERA"
-    return jsonify(nav)
+    return jsonify(_build_navigation_payload())
 
 
 @app.route("/api/vision/live", methods=["GET"])
+@require_operator_token
 def get_live_vision():
     """Returns latest authenticated Raspberry Pi camera frame & perception state."""
     return jsonify(get_live_vision_state())

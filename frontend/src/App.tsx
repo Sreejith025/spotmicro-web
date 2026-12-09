@@ -19,6 +19,7 @@ import {
   fetchNavigation, 
   fetchStatus, 
   fetchTelemetry, 
+  getOperatorToken,
   resetEmergencyStop, 
   triggerEmergencyStop 
 } from './services/api';
@@ -54,7 +55,7 @@ export function App() {
         fetchStatus().catch(() => null),
         fetchTelemetry().catch(() => null),
         fetchNavigation().catch(() => null),
-        fetchLiveVision().catch(() => null),
+        getOperatorToken() ? fetchLiveVision().catch(() => null) : Promise.resolve(null),
         fetchConfig().catch(() => null),
         fetchLogs(50).catch(() => ({ logs: [], total: 0 })),
         fetchAutoMode().catch(() => null),

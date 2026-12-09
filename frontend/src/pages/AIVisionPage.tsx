@@ -48,10 +48,16 @@ export const AIVisionPage: React.FC<AIVisionPageProps> = ({
     return () => clearInterval(timer);
   }, [visionFrame?.camera_live, visionFrame?.receivedAtMs]);
 
-  const { isLiveCamera, modeBadge, previewBadge, cameraStatusLabel } = getVisionViewState(
+  const { cameraState, isLiveCamera, modeBadge, previewBadge, cameraStatusLabel } = getVisionViewState(
     visionFrame,
+    status,
     nowMs
   );
+
+  const lastFrameTimeLabel =
+    isLiveCamera && visionFrame?.timestamp
+      ? new Date(visionFrame.timestamp * 1000).toLocaleTimeString()
+      : '—';
 
   const isAIDetecting =
     (isLiveCamera && Boolean(visionFrame?.model_loaded)) ||
@@ -76,7 +82,7 @@ export const AIVisionPage: React.FC<AIVisionPageProps> = ({
   const detections = isLiveCamera
     ? (visionFrame?.detections ?? [])
     : (navigation?.detections ?? []);
-  const fps = isLiveCamera ? (visionFrame?.fps ?? 5.0) : (navigation?.fps ?? 28.0);
+  const fps = isLiveCamera ? (visionFrame?.fps ?? 0.0) : (navigation?.fps ?? 28.0);
   const latency = isLiveCamera
     ? (visionFrame?.inference_latency_ms ?? 0.0)
     : (navigation?.inference_latency_ms ?? 21.5);
@@ -102,8 +108,35 @@ export const AIVisionPage: React.FC<AIVisionPageProps> = ({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-bold text-slate-800 uppercase tracking-wide">PERCEPTION MODE:</span>
-              <Badge variant={isLiveCamera ? 'green' : 'teal'} className="text-[10px]">
+              <Badge
+                variant={
+                  cameraState === 'LIVE'
+                    ? 'green'
+                    : cameraState === 'CONNECTING'
+                      ? 'amber'
+                      : cameraState === 'OFFLINE'
+                        ? 'red'
+                        : 'teal'
+                }
+                className="text-[10px]"
+              >
                 {modeBadge}
+              </Badge>
+              <span className="text-slate-400">|</span>
+              <span className="text-slate-600">Camera State:</span>
+              <Badge
+                variant={
+                  cameraState === 'LIVE'
+                    ? 'green'
+                    : cameraState === 'CONNECTING'
+                      ? 'amber'
+                      : cameraState === 'OFFLINE'
+                        ? 'red'
+                        : 'slate'
+                }
+                className="text-[10px]"
+              >
+                {cameraState}
               </Badge>
               <span className="text-slate-400">|</span>
               <span className="text-slate-600">AI Detection:</span>
@@ -112,17 +145,34 @@ export const AIVisionPage: React.FC<AIVisionPageProps> = ({
               </Badge>
             </div>
             <p className="text-[11px] text-slate-500 mt-1">
-              {isLiveCamera
-                ? `Receiving authenticated live frames from Raspberry Pi camera (${visionFrame?.camera_backend ?? 'picamera2'}).`
-                : 'Live Pi camera stream is unavailable. Displaying deterministic simulated preview only.'}
+              {cameraState === 'LIVE'
+                ? `Receiving authenticated live frames from Raspberry Pi camera (${visionFrame?.camera_backend ?? 'picamera2'}). Last frame: ${lastFrameTimeLabel}.`
+                : cameraState === 'CONNECTING'
+                  ? 'Raspberry Pi camera stream connecting. Displaying deterministic synthetic preview until first live frame arrives.'
+                  : cameraState === 'OFFLINE'
+                    ? 'Raspberry Pi camera frames unavailable or stale. Displaying deterministic synthetic preview only.'
+                    : 'Live Pi camera stream is unavailable. Displaying deterministic simulated preview only.'}
             </p>
           </div>
         </div>
-        <div className="text-[10px] text-slate-400 bg-white border border-slate-200 px-2.5 py-1 rounded-md uppercase self-stretch sm:self-auto text-center shrink-0">
-          Hardware Camera:{' '}
-          <strong className={isLiveCamera ? 'text-emerald-700' : 'text-fiery-rust'}>
-            {cameraStatusLabel}
-          </strong>
+        <div className="text-[10px] text-slate-400 bg-white border border-slate-200 px-2.5 py-1 rounded-md uppercase self-stretch sm:self-auto text-center shrink-0 space-y-0.5">
+          <div>
+            Hardware Camera:{' '}
+            <strong
+              className={
+                cameraState === 'LIVE'
+                  ? 'text-emerald-700'
+                  : cameraState === 'CONNECTING'
+                    ? 'text-amber-600'
+                    : 'text-fiery-rust'
+              }
+            >
+              {cameraStatusLabel}
+            </strong>
+          </div>
+          <div className="text-[9px] text-slate-500">
+            Last Frame: {lastFrameTimeLabel}
+          </div>
         </div>
       </div>
 
@@ -148,8 +198,24 @@ export const AIVisionPage: React.FC<AIVisionPageProps> = ({
                 >
                   {streamOnline ? 'PAUSE VIEW' : 'RESUME VIEW'}
                 </button>
-                <Badge variant={streamOnline && isLiveCamera ? 'green' : streamOnline ? 'amber' : 'red'}>
-                  {!streamOnline ? 'PAUSED' : isLiveCamera ? 'LIVE STREAM' : 'SIMULATED STREAM'}
+                <Badge
+                  variant={
+                    !streamOnline || cameraState === 'OFFLINE'
+                      ? 'red'
+                      : cameraState === 'LIVE'
+                        ? 'green'
+                        : 'amber'
+                  }
+                >
+                  {!streamOnline
+                    ? 'PAUSED'
+                    : cameraState === 'LIVE'
+                      ? 'LIVE STREAM'
+                      : cameraState === 'CONNECTING'
+                        ? 'CONNECTING (SYNTHETIC)'
+                        : cameraState === 'OFFLINE'
+                          ? 'OFFLINE (SYNTHETIC)'
+                          : 'SIMULATED STREAM'}
                 </Badge>
               </div>
             }
@@ -224,13 +290,22 @@ export const AIVisionPage: React.FC<AIVisionPageProps> = ({
                       }`}>
                         {decision}
                       </div>
-                      <Badge variant={isLiveCamera ? 'green' : 'amber'} className="text-[9px]">
+                      <Badge
+                        variant={
+                          cameraState === 'LIVE'
+                            ? 'green'
+                            : cameraState === 'OFFLINE'
+                              ? 'red'
+                              : 'amber'
+                        }
+                        className="text-[9px]"
+                      >
                         {previewBadge}
                       </Badge>
                     </div>
 
                     <div className="px-2.5 py-1 rounded bg-black/60 backdrop-blur-sm border border-white/20 text-[11px] font-mono text-fiery-amber font-semibold">
-                      {fps.toFixed(1)} FPS | {latency.toFixed(1)} ms
+                      {fps.toFixed(1)} FPS | {latency.toFixed(1)} ms | {lastFrameTimeLabel}
                     </div>
                   </div>
 

@@ -67,7 +67,9 @@ export async function fetchNavigation(): Promise<NavigationData> {
 }
 
 export async function fetchLiveVision(): Promise<LiveVisionFrame> {
-  const res = await fetch(`${API_BASE}/vision/live`);
+  const res = await fetch(`${API_BASE}/vision/live`, {
+    headers: getAuthHeaders(),
+  });
   if (!res.ok) throw new Error('Failed to fetch live vision frame');
   return res.json();
 }

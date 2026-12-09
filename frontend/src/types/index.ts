@@ -89,6 +89,8 @@ export interface RobotStatus {
   hardware_enabled?: boolean;
   hardware_ready?: boolean;
   hardware_active: boolean;
+  camera_enabled?: boolean;
+  camera_online?: boolean;
   safety_state?: string;
   emergency_stop: boolean;
   current_posture: 'stand' | 'sit' | 'walking' | 'stopped';
@@ -96,7 +98,7 @@ export interface RobotStatus {
   last_command_timestamp: number;
   command_timeout_s: number;
   active_scenario: string;
-  camera_status: string;
+  camera_status?: string;
   model_status: string;
   battery: BatteryInfo;
   auto_mode?: AutoModeStatus;
@@ -212,8 +214,11 @@ export interface LiveVisionFrame {
   receivedAtMs?: number;
 }
 
+export type VisionCameraState = 'LIVE' | 'CONNECTING' | 'OFFLINE' | 'SIMULATED';
+
 export function getVisionViewState(
   visionFrame: LiveVisionFrame | null | undefined,
+  status?: RobotStatus | null,
   nowMs: number = Date.now(),
   maxAgeMs: number = 6000
 ) {
@@ -232,17 +237,64 @@ export function getVisionViewState(
       notTimedOut
   );
 
+  const robotConnected = Boolean(status?.robot_connected ?? status?.connected);
+  const cameraEnabled = Boolean(status?.camera_enabled);
+  const statusUpper = String(status?.camera_status || '').toUpperCase();
+
+  let cameraState: VisionCameraState;
+  if (isLiveCamera) {
+    cameraState = 'LIVE';
+  } else if (
+    robotConnected &&
+    (statusUpper === 'CONNECTING' || (cameraEnabled && !visionFrame?.stale && !visionFrame))
+  ) {
+    cameraState = 'CONNECTING';
+  } else if (
+    robotConnected &&
+    (cameraEnabled || Boolean(visionFrame?.stale) || (visionFrame && visionFrame.simulated === false && !notTimedOut))
+  ) {
+    cameraState = 'OFFLINE';
+  } else if (visionFrame?.stale || (visionFrame && !notTimedOut && visionFrame.simulated === false)) {
+    cameraState = 'OFFLINE';
+  } else {
+    cameraState = 'SIMULATED';
+  }
+
   const backendTag = (visionFrame?.camera_backend || 'CSI').toUpperCase();
-  const cameraStatusLabel = isLiveCamera
-    ? `LIVE (${backendTag})`
-    : visionFrame?.stale || !notTimedOut
-      ? 'TIMED OUT / STALE'
-      : 'DECOUPLED';
+  const cameraStatusLabel =
+    cameraState === 'LIVE'
+      ? `LIVE (${backendTag})`
+      : cameraState === 'CONNECTING'
+        ? 'CONNECTING'
+        : cameraState === 'OFFLINE'
+          ? visionFrame?.stale || !notTimedOut
+            ? 'OFFLINE (STALE)'
+            : 'OFFLINE'
+          : 'SIMULATED (NO CAMERA)';
+
+  const modeBadge =
+    cameraState === 'LIVE'
+      ? 'LIVE CAMERA'
+      : cameraState === 'CONNECTING'
+        ? 'CAMERA CONNECTING'
+        : cameraState === 'OFFLINE'
+          ? 'CAMERA OFFLINE'
+          : 'SIMULATED';
+
+  const previewBadge =
+    cameraState === 'LIVE'
+      ? 'LIVE PI CAMERA'
+      : cameraState === 'CONNECTING'
+        ? 'SYNTHETIC PREVIEW (CONNECTING)'
+        : cameraState === 'OFFLINE'
+          ? 'SYNTHETIC PREVIEW (OFFLINE)'
+          : 'SYNTHETIC PREVIEW';
 
   return {
+    cameraState,
     isLiveCamera,
-    modeBadge: isLiveCamera ? 'LIVE CAMERA' : 'SIMULATION',
-    previewBadge: isLiveCamera ? 'LIVE PI CAMERA' : 'SYNTHETIC PREVIEW',
+    modeBadge,
+    previewBadge,
     cameraStatusLabel,
   };
 }
