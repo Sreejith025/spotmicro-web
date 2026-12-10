@@ -91,6 +91,8 @@ export interface RobotStatus {
   hardware_active: boolean;
   camera_enabled?: boolean;
   camera_online?: boolean;
+  ultrasonic_enabled?: boolean;
+  ultrasonic_online?: boolean;
   safety_state?: string;
   emergency_stop: boolean;
   current_posture: 'stand' | 'sit' | 'walking' | 'stopped';
@@ -296,6 +298,146 @@ export function getVisionViewState(
     modeBadge,
     previewBadge,
     cameraStatusLabel,
+  };
+}
+
+export interface UltrasonicDirectionReading {
+  distance_cm: number | null;
+  valid: boolean;
+  status: string;
+  obstacle_warning: boolean;
+  unit: string;
+  simulated: boolean;
+  connector?: string;
+  trig_pin?: number;
+  echo_pin?: number;
+}
+
+export interface LiveUltrasonicTelemetry {
+  connected: boolean;
+  online: boolean;
+  stale?: boolean;
+  simulated: boolean;
+  status: string;
+  robot_id?: string;
+  front_distance_cm: number | null;
+  rear_distance_cm: number | null;
+  left_distance_cm: number | null;
+  right_distance_cm: number | null;
+  sensors: {
+    front: UltrasonicDirectionReading;
+    rear: UltrasonicDirectionReading;
+    left: UltrasonicDirectionReading;
+    right: UltrasonicDirectionReading;
+  };
+  sensor_status?: {
+    enabled?: boolean;
+    connected?: boolean;
+    state?: string;
+    online_count?: number;
+    total_sensors?: number;
+  };
+  obstacle_threshold_cm: number;
+  obstacle_detected?: boolean;
+  reason?: string;
+  timestamp: number;
+  receivedAtMs?: number;
+}
+
+export type UltrasonicConnectionState =
+  | 'LIVE'
+  | 'DEGRADED'
+  | 'CONNECTING'
+  | 'UNAVAILABLE'
+  | 'OFFLINE'
+  | 'SIMULATED';
+
+export function getUltrasonicMonitorState(
+  liveUltrasonic: LiveUltrasonicTelemetry | null | undefined,
+  status?: RobotStatus | null,
+  nowMs: number = Date.now(),
+  maxAgeMs: number = 6000
+): {
+  connectionState: UltrasonicConnectionState;
+  isLive: boolean;
+  statusLabel: string;
+  onlineCount: number;
+} {
+  const robotConnected = Boolean(status?.robot_connected ?? status?.connected);
+  const ultrasonicEnabled = Boolean(status?.ultrasonic_enabled);
+
+  const notTimedOut =
+    liveUltrasonic?.receivedAtMs === undefined ||
+    nowMs - liveUltrasonic.receivedAtMs <= maxAgeMs;
+
+  if (
+    liveUltrasonic &&
+    liveUltrasonic.simulated === false &&
+    liveUltrasonic.connected === true &&
+    liveUltrasonic.stale !== true &&
+    notTimedOut
+  ) {
+    const dirs = ['front', 'rear', 'left', 'right'] as const;
+    const onlineCount = dirs.filter((d) => liveUltrasonic.sensors?.[d]?.valid).length;
+    if (onlineCount === 4) {
+      return {
+        connectionState: 'LIVE',
+        isLive: true,
+        statusLabel: 'LIVE (4/4 ONLINE)',
+        onlineCount,
+      };
+    }
+    if (onlineCount > 0) {
+      return {
+        connectionState: 'DEGRADED',
+        isLive: true,
+        statusLabel: `DEGRADED (${onlineCount}/4 ONLINE)`,
+        onlineCount,
+      };
+    }
+    return {
+      connectionState: 'UNAVAILABLE',
+      isLive: false,
+      statusLabel: 'UNAVAILABLE (0/4)',
+      onlineCount: 0,
+    };
+  }
+
+  if (
+    liveUltrasonic?.stale ||
+    (liveUltrasonic && !notTimedOut && liveUltrasonic.simulated === false)
+  ) {
+    return {
+      connectionState: 'OFFLINE',
+      isLive: false,
+      statusLabel: 'OFFLINE (STALE)',
+      onlineCount: 0,
+    };
+  }
+
+  if (robotConnected && ultrasonicEnabled) {
+    return {
+      connectionState: 'CONNECTING',
+      isLive: false,
+      statusLabel: 'CONNECTING',
+      onlineCount: 0,
+    };
+  }
+
+  if (liveUltrasonic && liveUltrasonic.status === 'DISCONNECTED') {
+    return {
+      connectionState: 'OFFLINE',
+      isLive: false,
+      statusLabel: 'DISCONNECTED',
+      onlineCount: 0,
+    };
+  }
+
+  return {
+    connectionState: 'SIMULATED',
+    isLive: false,
+    statusLabel: 'SIMULATED PREVIEW',
+    onlineCount: 0,
   };
 }
 

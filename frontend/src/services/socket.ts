@@ -70,6 +70,10 @@ class SocketService {
       this.emitLocal('vision_frame_update', data);
     });
 
+    this.socket.on('ultrasonic_telemetry_update', (data) => {
+      this.emitLocal('ultrasonic_telemetry_update', data);
+    });
+
     this.socket.on('emergency_stop_triggered', (data) => {
       this.emitLocal('emergency_stop_triggered', data);
     });

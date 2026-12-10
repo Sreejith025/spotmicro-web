@@ -2,6 +2,7 @@ import {
   AutoModeStatus, 
   ConfigData, 
   DestinationAutoStatus,
+  LiveUltrasonicTelemetry,
   LiveVisionFrame,
   LogEntry, 
   NavigationData, 
@@ -71,6 +72,14 @@ export async function fetchLiveVision(): Promise<LiveVisionFrame> {
     headers: getAuthHeaders(),
   });
   if (!res.ok) throw new Error('Failed to fetch live vision frame');
+  return res.json();
+}
+
+export async function fetchLiveUltrasonic(): Promise<LiveUltrasonicTelemetry> {
+  const res = await fetch(`${API_BASE}/telemetry/live`, {
+    headers: getAuthHeaders(),
+  });
+  if (!res.ok) throw new Error('Failed to fetch live ultrasonic telemetry');
   return res.json();
 }
 

@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import binascii
 import logging
+import math
 import os
 import sys
 import threading
@@ -150,6 +151,8 @@ _HARDWARE_STATUS_KEYS = frozenset({
     "camera_enabled",
     "camera_online",
     "camera_status",
+    "ultrasonic_enabled",
+    "ultrasonic_online",
 })
 
 
@@ -167,6 +170,8 @@ def _sanitize_robot_status(data: Any, existing: Dict[str, Any] | None = None) ->
         "camera_enabled": False,
         "camera_online": False,
         "camera_status": "SIMULATED",
+        "ultrasonic_enabled": False,
+        "ultrasonic_online": False,
     }
     if isinstance(data, dict):
         if isinstance(data.get("robot_id"), str) and data["robot_id"].strip():
@@ -182,6 +187,8 @@ def _sanitize_robot_status(data: Any, existing: Dict[str, Any] | None = None) ->
             "watchdog_stale",
             "camera_enabled",
             "camera_online",
+            "ultrasonic_enabled",
+            "ultrasonic_online",
         ):
             if flag in data:
                 base[flag] = data.get(flag) is True
@@ -276,6 +283,7 @@ def clear_connected_robot_agents():
         _connected_robot_agents.clear()
         _authenticated_sessions.clear()
     clear_live_vision_frame()
+    clear_live_ultrasonic_telemetry()
 
 
 # ---------------------------------------------------------------------------
@@ -450,6 +458,250 @@ def get_live_vision_state(frame_ttl_s: float = CAMERA_FRAME_TTL_S) -> Dict[str, 
     }
 
 
+# ---------------------------------------------------------------------------
+# Live Four-Direction Ultrasonic Telemetry Registry
+# ---------------------------------------------------------------------------
+ULTRASONIC_TTL_S = 5.0
+ULTRASONIC_MIN_DISTANCE_CM = 2.0
+ULTRASONIC_MAX_DISTANCE_CM = 400.0
+DEFAULT_ULTRASONIC_THRESHOLD_CM = 30.0
+_ULTRASONIC_PIN_META: Dict[str, Dict[str, Any]] = {
+    "front": {"connector": "J7", "trig_pin": 23, "echo_pin": 24},
+    "rear": {"connector": "J8", "trig_pin": 5, "echo_pin": 6},
+    "left": {"connector": "J9", "trig_pin": 17, "echo_pin": 27},
+    "right": {"connector": "J10", "trig_pin": 22, "echo_pin": 26},
+}
+_live_ultrasonic_lock = threading.Lock()
+_live_ultrasonic_telemetry: Dict[str, Any] | None = None
+_last_ultrasonic_broadcast_online: bool = False
+
+
+def clear_live_ultrasonic_telemetry():
+    """Clears stored live Pi ultrasonic sensor telemetry."""
+    global _live_ultrasonic_telemetry, _last_ultrasonic_broadcast_online
+    with _live_ultrasonic_lock:
+        _live_ultrasonic_telemetry = None
+        _last_ultrasonic_broadcast_online = False
+
+
+def _empty_ultrasonic_sensors(status_label: str) -> Dict[str, Dict[str, Any]]:
+    return {
+        direction: {
+            "distance_cm": None,
+            "valid": False,
+            "status": status_label,
+            "obstacle_warning": False,
+            "unit": "cm",
+            "simulated": True,
+            **meta,
+        }
+        for direction, meta in _ULTRASONIC_PIN_META.items()
+    }
+
+
+def _sanitize_ultrasonic_value(raw_val: Any) -> float | None:
+    """Returns distance in cm within [2.0, 400.0), or None if unavailable/invalid."""
+    if raw_val is None or isinstance(raw_val, bool):
+        return None
+    try:
+        num = float(raw_val)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num):
+        return None
+    if num < ULTRASONIC_MIN_DISTANCE_CM or num >= ULTRASONIC_MAX_DISTANCE_CM:
+        return None
+    return round(num, 1)
+
+
+def update_live_ultrasonic_telemetry(sid: str, data: Any) -> tuple[bool, str]:
+    """
+    Validates and stores four-direction ultrasonic sensor telemetry from an
+    authenticated Robot Agent. Missing echoes or invalid readings are stored
+    as None (null) with valid=False — never as a fake 400 cm reading.
+    """
+    global _live_ultrasonic_telemetry, _last_ultrasonic_broadcast_online
+
+    if not isinstance(data, dict):
+        return False, "Invalid ultrasonic telemetry payload"
+
+    raw_thresh = data.get("obstacle_threshold_cm", DEFAULT_ULTRASONIC_THRESHOLD_CM)
+    try:
+        threshold_cm = float(raw_thresh)
+        if not math.isfinite(threshold_cm) or threshold_cm <= 0 or threshold_cm > 400.0:
+            threshold_cm = DEFAULT_ULTRASONIC_THRESHOLD_CM
+    except (TypeError, ValueError):
+        threshold_cm = DEFAULT_ULTRASONIC_THRESHOLD_CM
+
+    is_simulated = data.get("simulated") is True
+    raw_sensors = data.get("sensors") if isinstance(data.get("sensors"), dict) else {}
+
+    sensors_out: Dict[str, Dict[str, Any]] = {}
+    for direction, pin_meta in _ULTRASONIC_PIN_META.items():
+        flat_key = f"{direction}_distance_cm"
+        raw_entry = raw_sensors.get(direction) if isinstance(raw_sensors.get(direction), dict) else {}
+
+        raw_dist = raw_entry.get("distance_cm") if "distance_cm" in raw_entry else data.get(flat_key)
+        raw_status = str(raw_entry.get("status") or "").strip().lower()
+        clean_dist = _sanitize_ultrasonic_value(raw_dist)
+
+        if raw_status in ("no_echo", "error", "unavailable", "out_of_range", "disconnected"):
+            clean_dist = None
+
+        if clean_dist is None:
+            status_label = (
+                raw_status
+                if raw_status in ("no_echo", "error", "unavailable", "out_of_range", "disconnected")
+                else "unavailable"
+            )
+            valid = False
+            obstacle_warning = False
+        else:
+            valid = True
+            obstacle_warning = clean_dist < threshold_cm
+            status_label = "obstacle" if obstacle_warning else "ok"
+
+        sensors_out[direction] = {
+            "distance_cm": clean_dist,
+            "valid": valid,
+            "status": status_label,
+            "obstacle_warning": obstacle_warning,
+            "unit": "cm",
+            "simulated": is_simulated,
+            **pin_meta,
+        }
+
+    online_count = sum(1 for item in sensors_out.values() if item["valid"])
+    if is_simulated:
+        state_str = "SIMULATED"
+    elif online_count == 4:
+        state_str = "LIVE"
+    elif online_count > 0:
+        state_str = "DEGRADED"
+    else:
+        state_str = "UNAVAILABLE"
+
+    now = time.time()
+    try:
+        payload_ts = float(data.get("timestamp", now))
+        if not math.isfinite(payload_ts) or payload_ts <= 0:
+            payload_ts = now
+    except (TypeError, ValueError):
+        payload_ts = now
+
+    entry: Dict[str, Any] = {
+        "sid": sid,
+        "robot_id": str(data.get("robot_id") or "pi5")[:32],
+        "connected": True,
+        "online": online_count > 0,
+        "stale": False,
+        "simulated": is_simulated,
+        "status": state_str,
+        "front_distance_cm": sensors_out["front"]["distance_cm"],
+        "rear_distance_cm": sensors_out["rear"]["distance_cm"],
+        "left_distance_cm": sensors_out["left"]["distance_cm"],
+        "right_distance_cm": sensors_out["right"]["distance_cm"],
+        "sensors": sensors_out,
+        "sensor_status": {
+            "enabled": True,
+            "connected": online_count > 0,
+            "state": state_str,
+            "online_count": online_count,
+            "total_sensors": 4,
+        },
+        "obstacle_threshold_cm": round(threshold_cm, 1),
+        "obstacle_detected": any(item["obstacle_warning"] for item in sensors_out.values()),
+        "timestamp": payload_ts,
+        "received_at": now,
+    }
+
+    with _live_ultrasonic_lock:
+        _live_ultrasonic_telemetry = entry
+        _last_ultrasonic_broadcast_online = not is_simulated
+
+    return True, "ok"
+
+
+def get_live_ultrasonic_state(ttl_s: float = ULTRASONIC_TTL_S) -> Dict[str, Any]:
+    """
+    Returns live ultrasonic telemetry snapshot if a Robot Agent is connected and a
+    fresh reading arrived within `ttl_s`. Missing/stale readings always report None.
+    """
+    robot_online = is_robot_agent_connected()
+    with _live_ultrasonic_lock:
+        entry = dict(_live_ultrasonic_telemetry) if _live_ultrasonic_telemetry is not None else None
+
+    if not robot_online or entry is None:
+        status_label = "disconnected" if not robot_online else "unavailable"
+        return {
+            "connected": robot_online,
+            "online": False,
+            "stale": False,
+            "simulated": True,
+            "status": "DISCONNECTED" if not robot_online else "UNAVAILABLE",
+            "front_distance_cm": None,
+            "rear_distance_cm": None,
+            "left_distance_cm": None,
+            "right_distance_cm": None,
+            "sensors": _empty_ultrasonic_sensors(status_label),
+            "sensor_status": {
+                "enabled": False,
+                "connected": False,
+                "state": "DISCONNECTED" if not robot_online else "UNAVAILABLE",
+                "online_count": 0,
+                "total_sensors": 4,
+            },
+            "obstacle_threshold_cm": DEFAULT_ULTRASONIC_THRESHOLD_CM,
+            "obstacle_detected": False,
+            "reason": "Robot agent disconnected" if not robot_online else "No ultrasonic telemetry received",
+            "timestamp": time.time(),
+        }
+
+    age_s = time.time() - float(entry.get("received_at", 0.0))
+    if age_s > float(ttl_s):
+        return {
+            "connected": True,
+            "online": False,
+            "stale": True,
+            "simulated": True,
+            "status": "STALE",
+            "front_distance_cm": None,
+            "rear_distance_cm": None,
+            "left_distance_cm": None,
+            "right_distance_cm": None,
+            "sensors": _empty_ultrasonic_sensors("stale"),
+            "sensor_status": {
+                "enabled": True,
+                "connected": False,
+                "state": "STALE",
+                "online_count": 0,
+                "total_sensors": 4,
+            },
+            "obstacle_threshold_cm": entry.get("obstacle_threshold_cm", DEFAULT_ULTRASONIC_THRESHOLD_CM),
+            "obstacle_detected": False,
+            "reason": f"Ultrasonic telemetry timed out ({age_s:.1f}s > {ttl_s:.1f}s)",
+            "timestamp": entry.get("timestamp", time.time()),
+        }
+
+    return {
+        "connected": True,
+        "online": bool(entry.get("online")),
+        "stale": False,
+        "simulated": bool(entry.get("simulated", False)),
+        "status": entry.get("status", "UNAVAILABLE"),
+        "robot_id": entry.get("robot_id", "pi5"),
+        "front_distance_cm": entry.get("front_distance_cm"),
+        "rear_distance_cm": entry.get("rear_distance_cm"),
+        "left_distance_cm": entry.get("left_distance_cm"),
+        "right_distance_cm": entry.get("right_distance_cm"),
+        "sensors": entry.get("sensors", _empty_ultrasonic_sensors("unavailable")),
+        "sensor_status": entry.get("sensor_status", {}),
+        "obstacle_threshold_cm": entry.get("obstacle_threshold_cm", DEFAULT_ULTRASONIC_THRESHOLD_CM),
+        "obstacle_detected": bool(entry.get("obstacle_detected", False)),
+        "timestamp": entry.get("timestamp", time.time()),
+    }
+
+
 def get_robot_hardware_summary() -> Dict[str, Any]:
     """
     Computes the authoritative dynamic simulation/hardware state from
@@ -470,6 +722,8 @@ def get_robot_hardware_summary() -> Dict[str, Any]:
                 "camera_enabled": False,
                 "camera_online": False,
                 "camera_status": "OFFLINE",
+                "ultrasonic_enabled": False,
+                "ultrasonic_online": False,
                 "mode": "simulation",
                 "simulated": True,
                 "label": "SIMULATED / DEMO",
@@ -508,6 +762,8 @@ def get_robot_hardware_summary() -> Dict[str, Any]:
             "camera_enabled": bool(primary.get("camera_enabled", False)),
             "camera_online": bool(primary.get("camera_online", False)),
             "camera_status": str(primary.get("camera_status", "SIMULATED")),
+            "ultrasonic_enabled": bool(primary.get("ultrasonic_enabled", False)),
+            "ultrasonic_online": bool(primary.get("ultrasonic_online", False)),
             "mode": mode,
             "simulated": not hw_active,
             "label": "HARDWARE CONNECTED" if hw_active else "SIMULATED / DEMO",
@@ -528,6 +784,8 @@ def _build_enriched_status() -> Dict[str, Any]:
     st["camera_enabled"] = summary["camera_enabled"]
     st["camera_online"] = summary["camera_online"]
     st["camera_status"] = summary["camera_status"]
+    st["ultrasonic_enabled"] = summary["ultrasonic_enabled"]
+    st["ultrasonic_online"] = summary["ultrasonic_online"]
     st["mode"] = summary["mode"]
     st["simulated"] = summary["simulated"]
     st["label"] = summary["label"]
@@ -584,6 +842,17 @@ def _background_telemetry_worker():
                         should_emit_offline = False
                 if should_emit_offline:
                     socketio.emit("vision_frame_update", vision)
+
+                ultra_live = get_live_ultrasonic_state()
+                with _live_ultrasonic_lock:
+                    prev_ultra = _last_ultrasonic_broadcast_online
+                    if prev_ultra and not ultra_live["online"]:
+                        _last_ultrasonic_broadcast_online = False
+                        should_emit_ultra_offline = True
+                    else:
+                        should_emit_ultra_offline = False
+                if should_emit_ultra_offline:
+                    socketio.emit("ultrasonic_telemetry_update", ultra_live)
         except Exception as e:
             logger.debug(f"Telemetry broadcast tick: {e}")
 
@@ -641,6 +910,13 @@ def get_navigation():
 def get_live_vision():
     """Returns latest authenticated Raspberry Pi camera frame & perception state."""
     return jsonify(get_live_vision_state())
+
+
+@app.route("/api/telemetry/live", methods=["GET"])
+@require_operator_token
+def get_live_telemetry():
+    """Returns latest authenticated Raspberry Pi four-direction ultrasonic sensor telemetry."""
+    return jsonify(get_live_ultrasonic_state())
 
 
 @app.route("/api/commands", methods=["POST"])
@@ -1197,6 +1473,7 @@ def handle_connect(auth=None):
     emit("auto_mode_update", simulator.get_auto_mode())
     emit("destination_auto_update", simulator.get_destination_auto())
     emit("vision_frame_update", get_live_vision_state())
+    emit("ultrasonic_telemetry_update", get_live_ultrasonic_state())
 
 
 @socketio.on("disconnect")
@@ -1211,8 +1488,10 @@ def handle_disconnect():
     if removed_agent:
         if not is_robot_agent_connected():
             clear_live_vision_frame()
+            clear_live_ultrasonic_telemetry()
         socketio.emit("status_update", _build_enriched_status())
         socketio.emit("vision_frame_update", get_live_vision_state())
+        socketio.emit("ultrasonic_telemetry_update", get_live_ultrasonic_state())
     logger.info("WebSocket client disconnected.")
 
 
@@ -1284,6 +1563,37 @@ def handle_robot_camera_frame(data=None):
         return
 
     socketio.emit("vision_frame_update", get_live_vision_state())
+
+
+@socketio.on("robot_ultrasonic_telemetry")
+def handle_robot_ultrasonic_telemetry(data=None):
+    """Receives validated 4-direction HC-SR04 telemetry from an authenticated Robot Agent."""
+    sid = getattr(request, "sid", None)
+    if not sid:
+        return
+
+    if not is_session_authenticated(sid):
+        logger.warning(f"Rejected unauthenticated robot_ultrasonic_telemetry for sid: {sid}")
+        emit("registration_error", {"error": "Authentication required", "status": "rejected"})
+        return
+
+    if not is_robot_agent_connected():
+        register_robot_agent_session(sid)
+
+    ok, err = update_live_ultrasonic_telemetry(sid, data)
+    if not ok:
+        logger.debug(f"Rejected invalid ultrasonic telemetry from sid {sid}: {err}")
+        return
+
+    live_state = get_live_ultrasonic_state()
+    update_robot_agent_status(
+        sid,
+        {
+            "ultrasonic_enabled": True,
+            "ultrasonic_online": live_state["online"],
+        },
+    )
+    socketio.emit("ultrasonic_telemetry_update", live_state)
 
 
 @socketio.on("ping_server")

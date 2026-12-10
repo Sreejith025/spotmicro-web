@@ -14,7 +14,14 @@ import {
   ShieldCheck, 
   Zap 
 } from 'lucide-react';
-import { getDashboardModeInfo, NavigationData, RobotStatus, TelemetryData } from '../types';
+import {
+  getDashboardModeInfo,
+  getUltrasonicMonitorState,
+  LiveUltrasonicTelemetry,
+  NavigationData,
+  RobotStatus,
+  TelemetryData,
+} from '../types';
 import { Card } from '../components/common/Card';
 import { Badge } from '../components/common/Badge';
 import { SimulatedBanner } from '../components/common/SimulatedBanner';
@@ -22,6 +29,7 @@ import { SimulatedBanner } from '../components/common/SimulatedBanner';
 interface OverviewPageProps {
   status: RobotStatus | null;
   telemetry: TelemetryData | null;
+  liveUltrasonic?: LiveUltrasonicTelemetry | null;
   navigation: NavigationData | null;
   onNavigateTab: (tab: any) => void;
 }
@@ -29,17 +37,22 @@ interface OverviewPageProps {
 export const OverviewPage: React.FC<OverviewPageProps> = ({
   status,
   telemetry,
+  liveUltrasonic = null,
   navigation,
   onNavigateTab,
 }) => {
   const { hardwareActive, emergencyStop: isEmergency, modeTitle } = getDashboardModeInfo(status);
+  const { connectionState: ultraState, isLive: ultraLive, statusLabel: ultraLabel } =
+    getUltrasonicMonitorState(liveUltrasonic, status);
   const decisionCmd = navigation?.decision?.command ?? 'STOP';
   const decisionReason = navigation?.decision?.reason ?? 'Initial safe state';
 
-  const frontDist = telemetry?.ultrasonic?.front?.distance_cm;
-  const leftDist = telemetry?.ultrasonic?.left?.distance_cm;
-  const rightDist = telemetry?.ultrasonic?.right?.distance_cm;
-  const rearDist = telemetry?.ultrasonic?.rear?.distance_cm;
+  const useLiveDistances =
+    ultraLive || ultraState === 'OFFLINE' || ultraState === 'UNAVAILABLE' || ultraState === 'CONNECTING';
+  const frontDist = useLiveDistances ? (ultraLive ? liveUltrasonic?.front_distance_cm : null) : telemetry?.ultrasonic?.front?.distance_cm;
+  const leftDist = useLiveDistances ? (ultraLive ? liveUltrasonic?.left_distance_cm : null) : telemetry?.ultrasonic?.left?.distance_cm;
+  const rightDist = useLiveDistances ? (ultraLive ? liveUltrasonic?.right_distance_cm : null) : telemetry?.ultrasonic?.right?.distance_cm;
+  const rearDist = useLiveDistances ? (ultraLive ? liveUltrasonic?.rear_distance_cm : null) : telemetry?.ultrasonic?.rear?.distance_cm;
 
   const roll = telemetry?.imu?.roll ?? 0;
   const pitch = telemetry?.imu?.pitch ?? 0;
@@ -151,10 +164,23 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
         {/* Left Column: Ultrasonic Proximity Radar Widget */}
         <Card
           title="Ultrasonic Proximity Map"
-          subtitle="HC-SR04 Quad-Transducer Array (Simulated)"
+          subtitle={
+            ultraLive
+              ? 'HC-SR04 Quad-Transducer Array (Live Pi 5)'
+              : 'HC-SR04 Quad-Transducer Array (Simulated)'
+          }
           action={
-            <Badge variant="amber" className="text-[10px]">
-              SIMULATED
+            <Badge
+              variant={
+                ultraState === 'LIVE'
+                  ? 'green'
+                  : ultraState === 'OFFLINE' || ultraState === 'UNAVAILABLE'
+                    ? 'red'
+                    : 'amber'
+              }
+              className="text-[10px]"
+            >
+              {ultraLabel}
             </Badge>
           }
         >

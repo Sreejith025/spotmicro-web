@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { 
   Activity, 
   AlertTriangle, 
@@ -8,21 +8,47 @@ import {
   HelpCircle, 
   Radio, 
   Rotate3d, 
+  ShieldAlert,
   ShieldCheck, 
   Wifi, 
   XCircle 
 } from 'lucide-react';
-import { RobotStatus, TelemetryData } from '../types';
+import {
+  getUltrasonicMonitorState,
+  LiveUltrasonicTelemetry,
+  RobotStatus,
+  TelemetryData,
+} from '../types';
 import { Card } from '../components/common/Card';
 import { Badge } from '../components/common/Badge';
 import { SimulatedBanner } from '../components/common/SimulatedBanner';
 
 interface SensorsTelemetryPageProps {
   telemetry: TelemetryData | null;
+  liveUltrasonic?: LiveUltrasonicTelemetry | null;
   status?: RobotStatus | null;
 }
 
-export const SensorsTelemetryPage: React.FC<SensorsTelemetryPageProps> = ({ telemetry, status = null }) => {
+export const SensorsTelemetryPage: React.FC<SensorsTelemetryPageProps> = ({
+  telemetry,
+  liveUltrasonic = null,
+  status = null,
+}) => {
+  const [obstacleThresholdCm, setObstacleThresholdCm] = useState<number>(30);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (!liveUltrasonic?.connected || liveUltrasonic?.simulated) return;
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [liveUltrasonic?.connected, liveUltrasonic?.simulated, liveUltrasonic?.receivedAtMs]);
+
+  const { connectionState, isLive, statusLabel } = getUltrasonicMonitorState(
+    liveUltrasonic,
+    status,
+    nowMs
+  );
+
   const ultrasonic = telemetry?.ultrasonic;
   const imu = telemetry?.imu;
   const battery = telemetry?.battery;
@@ -32,12 +58,64 @@ export const SensorsTelemetryPage: React.FC<SensorsTelemetryPageProps> = ({ tele
   const heading = imu?.heading ?? 0;
   const isTiltSafe = Math.abs(roll) <= 20.0 && Math.abs(pitch) <= 20.0;
 
-  const sensorsList = [
-    { key: 'front', label: 'Front Obstacle Sensor', data: ultrasonic?.front, caution: 65, stop: 30 },
-    { key: 'left', label: 'Left Flank Sensor', data: ultrasonic?.left, caution: 50, stop: 35 },
-    { key: 'right', label: 'Right Flank Sensor', data: ultrasonic?.right, caution: 50, stop: 35 },
-    { key: 'rear', label: 'Rear Proximity Sensor', data: ultrasonic?.rear, caution: 50, stop: 30 },
+  const useLiveSensors =
+    isLive ||
+    connectionState === 'OFFLINE' ||
+    connectionState === 'UNAVAILABLE' ||
+    connectionState === 'CONNECTING';
+
+  const directionsMeta = [
+    { key: 'front' as const, label: 'Front Obstacle Sensor (J7)', pins: 'TRIG GPIO23 / ECHO GPIO24' },
+    { key: 'rear' as const, label: 'Rear Proximity Sensor (J8)', pins: 'TRIG GPIO5 / ECHO GPIO6' },
+    { key: 'left' as const, label: 'Left Flank Sensor (J9)', pins: 'TRIG GPIO17 / ECHO GPIO27' },
+    { key: 'right' as const, label: 'Right Flank Sensor (J10)', pins: 'TRIG GPIO22 / ECHO GPIO26' },
   ];
+
+  const sensorsList = directionsMeta.map((meta) => {
+    const liveEntry = liveUltrasonic?.sensors?.[meta.key];
+    const simEntry = ultrasonic?.[meta.key];
+    const flatDist =
+      meta.key === 'front'
+        ? liveUltrasonic?.front_distance_cm
+        : meta.key === 'rear'
+          ? liveUltrasonic?.rear_distance_cm
+          : meta.key === 'left'
+            ? liveUltrasonic?.left_distance_cm
+            : liveUltrasonic?.right_distance_cm;
+
+    const distanceCm = useLiveSensors
+      ? isLive
+        ? (liveEntry?.distance_cm ?? flatDist ?? null)
+        : null
+      : (simEntry?.distance_cm ?? null);
+
+    const valid = useLiveSensors
+      ? isLive && Boolean(liveEntry?.valid ?? (distanceCm !== null && distanceCm !== undefined))
+      : Boolean(simEntry?.valid ?? false);
+
+    const rawSensorStatus = useLiveSensors
+      ? (liveEntry?.status || connectionState.toLowerCase())
+      : (valid ? 'simulated' : 'missing');
+
+    return {
+      ...meta,
+      distanceCm,
+      valid,
+      rawSensorStatus,
+      cautionThreshold: Math.max(obstacleThresholdCm + 20, 50),
+    };
+  });
+
+  const activeObstacleAlerts = sensorsList.filter(
+    (s) => s.valid && s.distanceCm !== null && s.distanceCm < obstacleThresholdCm
+  );
+
+  const lastUpdatedLabel =
+    isLive && liveUltrasonic?.timestamp
+      ? new Date(liveUltrasonic.timestamp * 1000).toLocaleTimeString()
+      : connectionState === 'OFFLINE' && liveUltrasonic?.timestamp
+        ? `${new Date(liveUltrasonic.timestamp * 1000).toLocaleTimeString()} (stale)`
+        : '—';
 
   return (
     <div className="space-y-6">
@@ -63,46 +141,137 @@ export const SensorsTelemetryPage: React.FC<SensorsTelemetryPageProps> = ({ tele
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Ultrasonic Transducers Array */}
         <Card
-          title="HC-SR04 Ultrasonic Array"
-          subtitle="4-Transducer Sonar Distance Tracking (Simulated)"
+          title="HC-SR04 Four-Direction Obstacle Monitor"
+          subtitle={
+            isLive
+              ? 'Live sequential Pi 5 HC-SR04 readings (J7–J10)'
+              : connectionState === 'OFFLINE' || connectionState === 'UNAVAILABLE'
+                ? 'Live Pi ultrasonic sensors currently unavailable / offline'
+                : '4-Transducer Sonar Distance Tracking (Simulated)'
+          }
           action={
-            <Badge variant="amber" className="text-[10px]">
-              SIMULATED
+            <Badge
+              variant={
+                connectionState === 'LIVE'
+                  ? 'green'
+                  : connectionState === 'DEGRADED' || connectionState === 'CONNECTING'
+                    ? 'amber'
+                    : connectionState === 'OFFLINE' || connectionState === 'UNAVAILABLE'
+                      ? 'red'
+                      : 'amber'
+              }
+              className="text-[10px]"
+            >
+              {statusLabel}
             </Badge>
           }
         >
           <div className="space-y-4 py-2">
+            {/* Connection & Configurable Threshold Controls */}
+            <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 font-mono text-xs">
+              <div className="space-y-0.5">
+                <div className="text-[10px] text-slate-500 uppercase">
+                  Sensor Stream State:{' '}
+                  <strong
+                    className={
+                      connectionState === 'LIVE'
+                        ? 'text-emerald-700'
+                        : connectionState === 'OFFLINE' || connectionState === 'UNAVAILABLE'
+                          ? 'text-fiery-crimson'
+                          : 'text-fiery-rust'
+                    }
+                  >
+                    {connectionState}
+                  </strong>
+                </div>
+                <div className="text-[10px] text-slate-500">
+                  Last Updated: <strong className="text-slate-700">{lastUpdatedLabel}</strong>
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2 text-[11px] text-slate-700">
+                <span className="uppercase text-[10px] text-slate-500">Obstacle Alert &lt;</span>
+                <input
+                  type="number"
+                  min={5}
+                  max={200}
+                  step={5}
+                  value={obstacleThresholdCm}
+                  onChange={(e) => {
+                    const parsed = Number(e.target.value);
+                    if (Number.isFinite(parsed)) {
+                      setObstacleThresholdCm(Math.max(5, Math.min(200, parsed)));
+                    }
+                  }}
+                  className="w-16 px-2 py-1 rounded border border-slate-300 bg-white text-slate-800 font-bold text-right"
+                />
+                <span className="text-[10px] text-slate-500">cm</span>
+              </label>
+            </div>
+
+            {activeObstacleAlerts.length > 0 && (
+              <div className="p-3 rounded-lg bg-red-50 border border-red-300 flex items-center gap-2.5 font-mono text-xs text-fiery-crimson">
+                <ShieldAlert className="w-4 h-4 flex-shrink-0" />
+                <span className="font-bold">
+                  OBSTACLE WARNING ({'<'} {obstacleThresholdCm} cm):{' '}
+                  {activeObstacleAlerts
+                    .map((s) => `${s.key.toUpperCase()} (${s.distanceCm?.toFixed(1)} cm)`)
+                    .join(', ')}
+                </span>
+              </div>
+            )}
+
             {sensorsList.map((sensor) => {
-              const d = sensor.data?.distance_cm;
-              const isValid = sensor.data?.valid ?? false;
+              const d = sensor.distanceCm;
+              const isValid = sensor.valid;
 
               let statusColor = 'text-fiery-teal';
               let barColor = 'bg-fiery-teal';
-              let statusText = 'CLEAR';
+              let statusText = useLiveSensors ? 'CLEAR' : 'SIMULATED CLEAR';
 
               if (!isValid || d === null || d === undefined) {
                 statusColor = 'text-fiery-crimson';
-                barColor = 'bg-fiery-crimson';
-                statusText = 'MISSING / FAULT';
-              } else if (d < sensor.stop) {
+                barColor = 'bg-slate-300';
+                statusText =
+                  sensor.rawSensorStatus === 'no_echo'
+                    ? 'NO ECHO / UNAVAILABLE'
+                    : sensor.rawSensorStatus === 'stale'
+                      ? 'STALE / OFFLINE'
+                      : sensor.rawSensorStatus === 'disconnected'
+                        ? 'DISCONNECTED'
+                        : sensor.rawSensorStatus === 'error'
+                          ? 'SENSOR ERROR'
+                          : 'UNAVAILABLE';
+              } else if (d < obstacleThresholdCm) {
                 statusColor = 'text-fiery-crimson';
                 barColor = 'bg-fiery-crimson';
-                statusText = 'CRITICAL STOP';
-              } else if (d < sensor.caution) {
+                statusText = `OBSTACLE WARNING (< ${obstacleThresholdCm} cm)`;
+              } else if (d < sensor.cautionThreshold) {
                 statusColor = 'text-fiery-rust';
                 barColor = 'bg-fiery-amber';
                 statusText = 'CAUTION ZONE';
               }
 
-              const fillPct = d !== null && d !== undefined ? Math.min(100, (d / 200) * 100) : 0;
+              const fillPct =
+                isValid && d !== null && d !== undefined ? Math.min(100, (d / 200) * 100) : 0;
 
               return (
-                <div key={sensor.key} className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2 font-mono">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-bold text-slate-800 uppercase tracking-wide">
-                      {sensor.label}
-                    </span>
-                    <span className={`font-semibold ${statusColor}`}>
+                <div
+                  key={sensor.key}
+                  className={`p-3.5 rounded-lg border space-y-2 font-mono ${
+                    isValid && d !== null && d < obstacleThresholdCm
+                      ? 'bg-red-50/70 border-red-300'
+                      : 'bg-slate-50 border-slate-200'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div>
+                      <span className="font-bold text-slate-800 uppercase tracking-wide block">
+                        {sensor.label}
+                      </span>
+                      <span className="text-[10px] text-slate-400">{sensor.pins}</span>
+                    </div>
+                    <span className={`font-semibold text-[11px] ${statusColor}`}>
                       {statusText}
                     </span>
                   </div>
@@ -119,10 +288,12 @@ export const SensorsTelemetryPage: React.FC<SensorsTelemetryPageProps> = ({ tele
                     <span>
                       Reading:{' '}
                       <strong className={statusColor}>
-                        {d !== null && d !== undefined ? `${d.toFixed(1)} cm` : 'NO DATA'}
+                        {isValid && d !== null && d !== undefined
+                          ? `${d.toFixed(1)} cm`
+                          : 'UNAVAILABLE'}
                       </strong>
                     </span>
-                    <span>Range: 2 - 400 cm</span>
+                    <span>Valid Range: 2 – 399 cm</span>
                   </div>
                 </div>
               );

@@ -3,6 +3,7 @@ import {
   AutoModeStatus,
   ConfigData, 
   DestinationAutoStatus,
+  LiveUltrasonicTelemetry,
   LiveVisionFrame,
   LogEntry, 
   NavigationData, 
@@ -14,6 +15,7 @@ import {
   fetchAutoMode,
   fetchConfig, 
   fetchDestinationAuto,
+  fetchLiveUltrasonic,
   fetchLiveVision,
   fetchLogs, 
   fetchNavigation, 
@@ -40,6 +42,7 @@ export function App() {
   const [telemetry, setTelemetry] = useState<TelemetryData | null>(null);
   const [navigation, setNavigation] = useState<NavigationData | null>(null);
   const [visionFrame, setVisionFrame] = useState<LiveVisionFrame | null>(null);
+  const [liveUltrasonic, setLiveUltrasonic] = useState<LiveUltrasonicTelemetry | null>(null);
   const [config, setConfig] = useState<ConfigData | null>(null);
   const [autoMode, setAutoMode] = useState<AutoModeStatus | null>(null);
   const [destinationAuto, setDestinationAuto] = useState<DestinationAutoStatus | null>(null);
@@ -51,11 +54,12 @@ export function App() {
   // Initial data loading
   const loadInitialData = async () => {
     try {
-      const [st, tel, nav, vf, cfg, lg, am, da] = await Promise.all([
+      const [st, tel, nav, vf, lu, cfg, lg, am, da] = await Promise.all([
         fetchStatus().catch(() => null),
         fetchTelemetry().catch(() => null),
         fetchNavigation().catch(() => null),
         getOperatorToken() ? fetchLiveVision().catch(() => null) : Promise.resolve(null),
+        getOperatorToken() ? fetchLiveUltrasonic().catch(() => null) : Promise.resolve(null),
         fetchConfig().catch(() => null),
         fetchLogs(50).catch(() => ({ logs: [], total: 0 })),
         fetchAutoMode().catch(() => null),
@@ -66,6 +70,7 @@ export function App() {
       if (tel) setTelemetry(tel);
       if (nav) setNavigation(nav);
       if (vf) setVisionFrame({ ...vf, receivedAtMs: Date.now() });
+      if (lu) setLiveUltrasonic({ ...lu, receivedAtMs: Date.now() });
       if (cfg) setConfig(cfg);
       if (lg) setLogs(lg.logs);
       if (am) setAutoMode(am);
@@ -89,6 +94,22 @@ export function App() {
             ? { ...prev, camera_live: false, camera_online: false, simulated: true, frame_b64: null }
             : null
         );
+        setLiveUltrasonic((prev) =>
+          prev
+            ? {
+                ...prev,
+                connected: false,
+                online: false,
+                stale: true,
+                simulated: true,
+                status: 'DISCONNECTED',
+                front_distance_cm: null,
+                rear_distance_cm: null,
+                left_distance_cm: null,
+                right_distance_cm: null,
+              }
+            : null
+        );
       }
     });
 
@@ -106,6 +127,10 @@ export function App() {
 
     const unsubVision = socketService.on('vision_frame_update', (vf: LiveVisionFrame) => {
       setVisionFrame({ ...vf, receivedAtMs: Date.now() });
+    });
+
+    const unsubUltrasonic = socketService.on('ultrasonic_telemetry_update', (lu: LiveUltrasonicTelemetry) => {
+      setLiveUltrasonic({ ...lu, receivedAtMs: Date.now() });
     });
 
     const unsubEStop = socketService.on('emergency_stop_triggered', () => {
@@ -141,6 +166,7 @@ export function App() {
       unsubTelemetry();
       unsubNav();
       unsubVision();
+      unsubUltrasonic();
       unsubEStop();
       unsubEStopReset();
       unsubCmd();
@@ -204,6 +230,7 @@ export function App() {
             <OverviewPage
               status={status}
               telemetry={telemetry}
+              liveUltrasonic={liveUltrasonic}
               navigation={navigation}
               onNavigateTab={setActiveTab}
             />
@@ -233,6 +260,7 @@ export function App() {
           {activeTab === 'sensors' && (
             <SensorsTelemetryPage
               telemetry={telemetry}
+              liveUltrasonic={liveUltrasonic}
               status={status}
             />
           )}

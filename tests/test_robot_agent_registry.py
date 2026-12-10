@@ -36,8 +36,10 @@ try:
         app,
         clear_connected_robot_agents,
         get_connected_robot_agent_count,
+        get_live_ultrasonic_state,
         get_live_vision_state,
         handle_robot_camera_frame,
+        handle_robot_ultrasonic_telemetry,
         is_robot_agent_connected,
         is_session_authenticated,
         rate_limiter,
@@ -51,8 +53,10 @@ except ImportError:
         app,
         clear_connected_robot_agents,
         get_connected_robot_agent_count,
+        get_live_ultrasonic_state,
         get_live_vision_state,
         handle_robot_camera_frame,
+        handle_robot_ultrasonic_telemetry,
         is_robot_agent_connected,
         is_session_authenticated,
         rate_limiter,
@@ -604,6 +608,102 @@ class TestRobotAgentSessionRegistry(unittest.TestCase):
             self.assertEqual(mock_emit.call_args.args[0], "registration_error")
 
         self.assertFalse(get_live_vision_state()["camera_live"])
+
+    def test_27_ultrasonic_telemetry_validation_auth_and_disconnect(self):
+        """27. Live 4-direction ultrasonic telemetry requires auth, rejects false 400cm, and clears on disconnect."""
+        from unittest.mock import patch
+
+        # Unauthenticated /api/telemetry/live must fail closed (401)
+        unauth_resp = self.client.get("/api/telemetry/live")
+        self.assertEqual(unauth_resp.status_code, 401)
+
+        # Unauthenticated Socket.IO submission must be rejected
+        mod_name = handle_robot_ultrasonic_telemetry.__module__
+        with (
+            app.test_request_context("/"),
+            patch(f"{mod_name}.request") as mock_req,
+            patch(f"{mod_name}.emit") as mock_emit,
+        ):
+            mock_req.sid = "unauth-ultra-sid"
+            mock_req.namespace = "/"
+            handle_robot_ultrasonic_telemetry({
+                "front_distance_cm": 25.0,
+                "rear_distance_cm": 60.0,
+                "left_distance_cm": 55.0,
+                "right_distance_cm": 70.0,
+            })
+            mock_emit.assert_called_once()
+            self.assertEqual(mock_emit.call_args.args[0], "registration_error")
+
+        agent_sio = socketio.test_client(
+            app,
+            auth={"token": TEST_OPERATOR_TOKEN, "client_type": "robot_agent"},
+        )
+        dash_sio = socketio.test_client(app, auth={"token": TEST_OPERATOR_TOKEN})
+        try:
+            dash_sio.get_received()
+            # Front at 15.0 cm (obstacle < 30), rear falsely reported as 400.0 cm (must become None),
+            # left no_echo / None, right NaN / invalid -> only front is valid=True
+            agent_sio.emit("robot_ultrasonic_telemetry", {
+                "robot_id": "pi5",
+                "front_distance_cm": 15.0,
+                "rear_distance_cm": 400.0,
+                "left_distance_cm": None,
+                "right_distance_cm": "bad-value",
+                "sensors": {
+                    "front": {"distance_cm": 15.0, "status": "ok"},
+                    "rear": {"distance_cm": 400.0, "status": "ok"},
+                    "left": {"distance_cm": None, "status": "no_echo"},
+                    "right": {"distance_cm": "nan", "status": "error"},
+                },
+                "obstacle_threshold_cm": 30.0,
+                "simulated": False,
+                "timestamp": time.time(),
+            })
+
+            live_resp = self.client.get("/api/telemetry/live", headers=self.auth_headers)
+            self.assertEqual(live_resp.status_code, 200)
+            live = live_resp.get_json()
+            self.assertTrue(live["connected"])
+            self.assertTrue(live["online"])
+            self.assertFalse(live["simulated"])
+            self.assertEqual(live["status"], "DEGRADED")
+            self.assertEqual(live["front_distance_cm"], 15.0)
+            self.assertIsNone(live["rear_distance_cm"])
+            self.assertIsNone(live["left_distance_cm"])
+            self.assertIsNone(live["right_distance_cm"])
+            self.assertTrue(live["sensors"]["front"]["obstacle_warning"])
+            self.assertFalse(live["sensors"]["rear"]["valid"])
+            self.assertTrue(live["obstacle_detected"])
+
+            # Public /api/telemetry stays simulation-only and never leaks live 15.0 cm Pi value
+            pub_tel = self.client.get("/api/telemetry").get_json()
+            self.assertTrue(pub_tel["simulated"])
+            self.assertNotEqual(pub_tel["ultrasonic"]["front"]["distance_cm"], 15.0)
+
+            # Dashboard receives authenticated ultrasonic_telemetry_update over Socket.IO
+            events = [e for e in dash_sio.get_received() if e.get("name") == "ultrasonic_telemetry_update"]
+            self.assertGreaterEqual(len(events), 1)
+            self.assertEqual(events[-1]["args"][0]["front_distance_cm"], 15.0)
+
+            # TTL staleness clears readings
+            time.sleep(0.08)
+            stale = get_live_ultrasonic_state(ttl_s=0.03)
+            self.assertTrue(stale["stale"])
+            self.assertEqual(stale["status"], "STALE")
+            self.assertIsNone(stale["front_distance_cm"])
+
+            # Disconnect immediately clears live state
+            agent_sio.disconnect()
+            after_disc = self.client.get("/api/telemetry/live", headers=self.auth_headers).get_json()
+            self.assertFalse(after_disc["connected"])
+            self.assertEqual(after_disc["status"], "DISCONNECTED")
+            self.assertIsNone(after_disc["front_distance_cm"])
+        finally:
+            if agent_sio.is_connected():
+                agent_sio.disconnect()
+            if dash_sio.is_connected():
+                dash_sio.disconnect()
 
 
 if __name__ == "__main__":
