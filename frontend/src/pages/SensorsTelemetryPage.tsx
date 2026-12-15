@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import { 
   Activity, 
   AlertTriangle, 
-  Battery, 
   CheckCircle, 
   Compass, 
   HelpCircle, 
@@ -51,7 +50,6 @@ export const SensorsTelemetryPage: React.FC<SensorsTelemetryPageProps> = ({
 
   const ultrasonic = telemetry?.ultrasonic;
   const imu = telemetry?.imu;
-  const battery = telemetry?.battery;
 
   const roll = imu?.roll ?? 0;
   const pitch = imu?.pitch ?? 0;
@@ -354,49 +352,6 @@ export const SensorsTelemetryPage: React.FC<SensorsTelemetryPageProps> = ({
                 <span className="text-[10px]">
                   {isTiltSafe ? 'Within ±20° envelope' : 'Emergency Stop Triggered'}
                 </span>
-              </div>
-            </div>
-          </Card>
-
-          {/* Battery Status */}
-          <Card
-            title="Power Management (2S LiPo Battery)"
-            subtitle="7.4V Nominal / 8.4V Peak Pack"
-            action={
-              <Badge variant="amber" className="text-[10px]">
-                SIMULATED
-              </Badge>
-            }
-          >
-            <div className="space-y-4 font-mono text-xs">
-              <div className="flex items-center justify-between p-3 rounded-lg bg-slate-50 border border-slate-200">
-                <div className="flex items-center gap-3">
-                  <Battery className="w-6 h-6 text-fiery-teal" />
-                  <div>
-                    <span className="font-bold text-slate-800 text-sm block">
-                      {battery?.percentage ?? 85}% Charged
-                    </span>
-                    <span className="text-[11px] text-slate-500">
-                      Pack Voltage: {battery?.voltage ?? 7.84} V
-                    </span>
-                  </div>
-                </div>
-                <Badge variant={battery?.status === 'nominal' ? 'green' : 'amber'}>
-                  {battery?.status ?? 'nominal'}
-                </Badge>
-              </div>
-
-              <div className="h-2 w-full bg-slate-200 rounded-full overflow-hidden border border-slate-200">
-                <div
-                  className="h-full bg-fiery-teal rounded-full transition-all duration-300"
-                  style={{ width: `${battery?.percentage ?? 85}%` }}
-                />
-              </div>
-
-              <div className="text-[11px] text-slate-500 flex justify-between">
-                <span>Cutoff: 6.4 V</span>
-                <span>Nominal: 7.4 V</span>
-                <span>Max: 8.4 V</span>
               </div>
             </div>
           </Card>

@@ -1,11 +1,4 @@
-export type TabType = 'overview' | 'control' | 'vision' | 'sensors' | 'logs' | 'settings';
-
-export interface BatteryInfo {
-  voltage: number;
-  percentage: number;
-  status: 'nominal' | 'warning' | 'critical';
-  simulated: boolean;
-}
+export type TabType = 'overview' | 'control' | 'automation' | 'vision' | 'sensors' | 'logs' | 'settings';
 
 export type AutoModeState = 'DISABLED' | 'READY' | 'ACTIVE' | 'STOPPED' | 'BLOCKED';
 
@@ -102,7 +95,6 @@ export interface RobotStatus {
   active_scenario: string;
   camera_status?: string;
   model_status: string;
-  battery: BatteryInfo;
   auto_mode?: AutoModeStatus;
   destination_auto?: DestinationAutoStatus;
   simulated: boolean;
@@ -161,7 +153,6 @@ export interface IMUTelemetry {
 export interface TelemetryData {
   ultrasonic: UltrasonicTelemetry;
   imu: IMUTelemetry;
-  battery: BatteryInfo;
   simulated: boolean;
   label: string;
   timestamp: number;

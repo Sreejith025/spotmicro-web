@@ -70,7 +70,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   };
 
   const scenarios = config?.available_scenarios ?? [
-    { key: 'nominal', name: 'Nominal / Clear Path', description: 'Hallway clear, sensors fresh, normal battery' },
+    { key: 'nominal', name: 'Nominal / Clear Path', description: 'Hallway clear, sensors fresh, nominal state' },
     { key: 'person_ahead', name: 'Person in Path', description: 'Pedestrian in center corridor -> Safety STOP' },
     { key: 'obstacle_center', name: 'Center Obstacle', description: 'Obstacle at 45cm, right side clear -> AVOID_OBSTACLE (Right)' },
     { key: 'tilt_hazard', name: 'Severe Tilt / Tipping', description: 'Roll at 26 degrees -> Emergency STOP' },
@@ -103,7 +103,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               value={tokenInput}
               onChange={(e) => setTokenInput(e.target.value)}
               placeholder="Paste OPERATOR_API_TOKEN here..."
-              className="flex-1 px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:outline-hidden focus:ring-1 focus:ring-fiery-teal focus:border-fiery-teal"
+              className="flex-1 px-3 py-2 text-xs bg-slate-50 border border-slate-300 text-slate-800 rounded-lg focus:outline-hidden focus:ring-1 focus:ring-fiery-teal focus:border-fiery-teal"
             />
             <div className="flex gap-2">
               <button
@@ -270,7 +270,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1 shadow-2xs">
               <span className="text-fiery-teal font-bold block">4. PCA9685 SEPARATE 5V/6V SERVO POWER</span>
               <p className="text-[11px] text-slate-600 leading-tight">
-                Never power the 12 digital servos directly from the Raspberry Pi 5V rail; use dedicated external UBEC / battery power.
+                Never power the 12 digital servos directly from the Raspberry Pi 5V rail; use a dedicated external UBEC servo power rail.
               </p>
             </div>
           </div>

@@ -26,7 +26,7 @@ export const SimulatedBanner: React.FC<SimulatedBannerProps> = ({
     }
 
     return (
-      <div className={`flex items-center justify-between px-4 py-2.5 rounded-lg bg-emerald-50/80 border border-emerald-200 text-slate-700 text-xs font-mono shadow-xs ${className}`}>
+      <div className={`flex items-center justify-between px-4 py-2.5 rounded-lg bg-emerald-50/90 backdrop-blur-md border border-emerald-200 text-slate-700 text-xs font-mono shadow-xs ${className}`}>
         <div className="flex items-center gap-2.5">
           <ShieldCheck className="w-4 h-4 text-emerald-600 flex-shrink-0" />
           <div>
@@ -57,7 +57,7 @@ export const SimulatedBanner: React.FC<SimulatedBannerProps> = ({
   }
 
   return (
-    <div className={`flex items-center justify-between px-4 py-2.5 rounded-lg bg-fiery-amber-50/70 border border-fiery-amber-200/90 text-slate-700 text-xs font-mono shadow-xs ${className}`}>
+    <div className={`flex items-center justify-between px-4 py-2.5 rounded-lg bg-fiery-amber-50/80 backdrop-blur-md border border-fiery-amber-200/90 text-slate-700 text-xs font-mono shadow-xs ${className}`}>
       <div className="flex items-center gap-2.5">
         {emergencyStop ? (
           <ShieldAlert className="w-4 h-4 text-fiery-crimson flex-shrink-0 animate-pulse" />

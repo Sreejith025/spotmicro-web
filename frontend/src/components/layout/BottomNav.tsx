@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { 
   Activity, 
+  Bot,
   Camera, 
   Check, 
   Gamepad2, 
@@ -35,6 +36,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
   const navItems = [
     { id: 'overview' as TabType, label: 'Home', icon: LayoutDashboard },
     { id: 'control' as TabType, label: 'Control', icon: Gamepad2 },
+    { id: 'automation' as TabType, label: 'Auto', icon: Bot },
     { id: 'vision' as TabType, label: 'Vision', icon: Camera },
     { id: 'sensors' as TabType, label: 'Sensors', icon: Activity },
     { id: 'logs' as TabType, label: 'Logs', icon: ScrollText },
@@ -65,7 +67,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
     <>
       {/* Mobile Floating Quick Action Pill + Bottom Nav Bar Container */}
       <div className="fixed bottom-3 inset-x-3 max-w-md mx-auto z-40 lg:hidden pointer-events-none select-none">
-        {/* Floating "+ Action" Pill (Styled like "+ Create" pill in screenshot) */}
+        {/* Floating "+ Action" Pill */}
         <div className="flex justify-center mb-2.5 pointer-events-auto">
           <button
             onClick={() => setShowQuickActionModal(!showQuickActionModal)}
@@ -79,7 +81,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
 
         {/* Floating Pill Dock Navigation Bar */}
         <nav
-          className="pointer-events-auto bg-white/95 backdrop-blur-md border border-slate-200/90 shadow-[0_8px_30px_rgba(0,0,0,0.12)] rounded-3xl px-2 py-1.5 flex items-center justify-between"
+          className="pointer-events-auto glass-pill-nav rounded-3xl px-1.5 py-1.5 flex items-center justify-between gap-0.5"
           role="navigation"
           aria-label="Mobile Bottom Navigation"
         >
@@ -93,25 +95,25 @@ export const BottomNav: React.FC<BottomNavProps> = ({
                 onClick={() => onTabChange(item.id)}
                 className={`flex-1 min-w-0 flex flex-col items-center justify-center transition-all duration-200 relative ${
                   isActive
-                    ? 'py-1 px-1 bg-fiery-teal-50 border border-fiery-teal-200/80 rounded-2xl shadow-2xs'
-                    : 'py-1 px-1 text-slate-500 hover:text-slate-800'
+                    ? 'py-1 px-0.5 bg-fiery-teal-50 border border-fiery-teal-200/80 rounded-2xl shadow-2xs'
+                    : 'py-1 px-0.5 text-slate-500 hover:text-slate-800'
                 }`}
                 aria-label={item.label}
               >
-                {/* Icon Container: In active state, renders inside a circular filled badge like the screenshot */}
+                {/* Icon Container */}
                 {isActive ? (
-                  <div className="w-7 h-7 rounded-full bg-fiery-teal text-white flex items-center justify-center shadow-xs mb-0.5">
-                    <Icon className="w-4 h-4 text-white" />
+                  <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-fiery-teal text-white flex items-center justify-center shadow-xs mb-0.5">
+                    <Icon className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-white" />
                   </div>
                 ) : (
-                  <div className="w-7 h-7 flex items-center justify-center mb-0.5">
-                    <Icon className="w-5 h-5 text-slate-400" />
+                  <div className="w-6 h-6 sm:w-7 sm:h-7 flex items-center justify-center mb-0.5">
+                    <Icon className="w-4 h-4 sm:w-5 sm:h-5 text-slate-400" />
                   </div>
                 )}
 
                 {/* Tab Label */}
                 <span
-                  className={`text-[10px] tracking-tight font-mono truncate max-w-full leading-tight ${
+                  className={`text-[9px] sm:text-[10px] tracking-tight font-mono truncate max-w-full leading-tight ${
                     isActive ? 'font-bold text-fiery-teal' : 'font-medium text-slate-500'
                   }`}
                 >

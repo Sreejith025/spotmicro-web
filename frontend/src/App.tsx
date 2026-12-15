@@ -26,18 +26,55 @@ import {
   triggerEmergencyStop 
 } from './services/api';
 import { socketService } from './services/socket';
-import { Sidebar } from './components/layout/Sidebar';
-import { TopBar } from './components/layout/TopBar';
+import { FloatingNav } from './components/layout/FloatingNav';
 import { BottomNav } from './components/layout/BottomNav';
 import { OverviewPage } from './pages/OverviewPage';
 import { ManualControlPage } from './pages/ManualControlPage';
+import { FullAutomationPage } from './pages/FullAutomationPage';
 import { AIVisionPage } from './pages/AIVisionPage';
 import { SensorsTelemetryPage } from './pages/SensorsTelemetryPage';
 import { NavigationLogsPage } from './pages/NavigationLogsPage';
 import { SettingsPage } from './pages/SettingsPage';
 
+const VALID_TABS: ReadonlySet<TabType> = new Set([
+  'overview',
+  'control',
+  'automation',
+  'vision',
+  'sensors',
+  'logs',
+  'settings',
+]);
+
+function resolveTabFromLocation(): TabType {
+  if (typeof window === 'undefined') return 'overview';
+  const hashSlug = window.location.hash.replace(/^#\/?/, '').trim().toLowerCase();
+  if (VALID_TABS.has(hashSlug as TabType)) return hashSlug as TabType;
+  const pathSlug = window.location.pathname.replace(/^\/+|\/+$/g, '').trim().toLowerCase();
+  if (VALID_TABS.has(pathSlug as TabType)) return pathSlug as TabType;
+  return 'overview';
+}
+
 export function App() {
-  const [activeTab, setActiveTab] = useState<TabType>('overview');
+  const [activeTab, setActiveTabState] = useState<TabType>(() => resolveTabFromLocation());
+
+  const setActiveTab = (tab: TabType) => {
+    setActiveTabState(tab);
+    if (typeof window !== 'undefined') {
+      const nextHash = `#/${tab}`;
+      if (window.location.hash !== nextHash) {
+        window.history.replaceState(null, '', nextHash);
+      }
+    }
+  };
+
+  useEffect(() => {
+    const onHashChange = () => {
+      setActiveTabState(resolveTabFromLocation());
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
   const [status, setStatus] = useState<RobotStatus | null>(null);
   const [telemetry, setTelemetry] = useState<TelemetryData | null>(null);
   const [navigation, setNavigation] = useState<NavigationData | null>(null);
@@ -48,7 +85,6 @@ export function App() {
   const [destinationAuto, setDestinationAuto] = useState<DestinationAutoStatus | null>(null);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [socketConnected, setSocketConnected] = useState<boolean>(false);
-  const [mobileOpen, setMobileOpen] = useState<boolean>(false);
   const [initialLoading, setInitialLoading] = useState<boolean>(true);
 
   // Initial data loading
@@ -205,27 +241,20 @@ export function App() {
   };
 
   return (
-    <div className="min-h-screen bg-white text-slate-800 flex flex-col lg:flex-row bg-grid-pattern">
-      {/* Navigation Sidebar */}
-      <Sidebar
+    <div className="min-h-screen bg-white text-slate-800 flex flex-col bg-grid-pattern">
+      {/* Floating Glassmorphic Pill Navigation Bar */}
+      <FloatingNav
         activeTab={activeTab}
         onTabChange={setActiveTab}
-        mobileOpen={mobileOpen}
-        onCloseMobile={() => setMobileOpen(false)}
         status={status}
+        socketConnected={socketConnected}
+        onEmergencyStop={handleEmergencyStop}
+        onResetEmergencyStop={handleResetEmergencyStop}
       />
 
       {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0">
-        <TopBar
-          status={status}
-          socketConnected={socketConnected}
-          onEmergencyStop={handleEmergencyStop}
-          onResetEmergencyStop={handleResetEmergencyStop}
-          onToggleMobileMenu={() => setMobileOpen(!mobileOpen)}
-        />
-
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto pb-32 lg:pb-8">
+      <div className="flex-1 flex flex-col min-w-0 relative z-10">
+        <main className="flex-1 px-4 sm:px-6 lg:px-8 pt-20 sm:pt-24 pb-32 lg:pb-10 max-w-7xl w-full mx-auto">
           {activeTab === 'overview' && (
             <OverviewPage
               status={status}
@@ -241,9 +270,29 @@ export function App() {
               status={status}
               autoMode={autoMode}
               destinationAuto={destinationAuto}
+              visionFrame={visionFrame}
+              socketConnected={socketConnected}
+              onRefreshStatus={loadInitialData}
+              onEmergencyStop={handleEmergencyStop}
+              onResetEmergencyStop={handleResetEmergencyStop}
+              onNavigateTab={setActiveTab}
+            />
+          )}
+
+          {activeTab === 'automation' && (
+            <FullAutomationPage
+              status={status}
+              telemetry={telemetry}
+              navigation={navigation}
+              visionFrame={visionFrame}
+              liveUltrasonic={liveUltrasonic}
+              autoMode={autoMode}
+              destinationAuto={destinationAuto}
               onRefreshStatus={loadInitialData}
               onRefreshAutoMode={loadInitialData}
               onRefreshDestinationAuto={loadInitialData}
+              onEmergencyStop={handleEmergencyStop}
+              onResetEmergencyStop={handleResetEmergencyStop}
             />
           )}
 

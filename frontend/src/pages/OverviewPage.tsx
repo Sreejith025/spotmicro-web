@@ -3,7 +3,6 @@ import {
   Activity, 
   AlertCircle, 
   ArrowUpRight, 
-  Battery, 
   Camera, 
   Compass, 
   Cpu, 
@@ -63,8 +62,8 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
       {/* Top Simulation / Hardware Status Banner */}
       <SimulatedBanner status={status} />
 
-      {/* 4 Summary Metric Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      {/* 3 Summary Metric Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {/* Card 1: Connection & Mode */}
         <Card>
           <div className="flex items-center justify-between">
@@ -134,26 +133,6 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
           <div className="mt-3 flex items-center justify-between text-xs font-mono text-slate-500 border-t border-slate-100 pt-2 truncate">
             <span className="truncate" title={decisionReason}>
               {decisionReason.slice(0, 30)}...
-            </span>
-          </div>
-        </Card>
-
-        {/* Card 4: Battery & Power */}
-        <Card>
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-mono text-slate-500 uppercase tracking-wider">BATTERY (2S LIPO)</span>
-            <Battery className="w-4 h-4 text-fiery-teal" />
-          </div>
-          <div className="mt-2 flex items-baseline gap-2">
-            <span className="text-xl font-bold font-mono text-slate-800">
-              {status?.battery?.percentage ?? 85}%
-            </span>
-            <span className="text-xs font-mono text-slate-400">({status?.battery?.voltage ?? 7.8}V)</span>
-          </div>
-          <div className="mt-3 flex items-center justify-between text-xs font-mono text-slate-500 border-t border-slate-100 pt-2">
-            <span>Power State:</span>
-            <span className="text-fiery-teal font-semibold uppercase">
-              {status?.battery?.status ?? 'nominal'}
             </span>
           </div>
         </Card>
